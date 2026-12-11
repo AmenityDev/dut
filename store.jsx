@@ -62,6 +62,29 @@ const routeWaypoints = (from, to) => {
   });
 };
 
+// Position of the vehicle on its route for a progress between 0 and 1.
+const routePosition = (from, to, progress) => {
+  const wps = routeWaypoints(from, to);
+  const total = wps[wps.length - 1].km || 1;
+  const km = Math.max(0, Math.min(1, progress)) * total;
+  let i = 1;
+  while (i < wps.length - 1 && wps[i].km < km) i++;
+  const a = wps[i - 1], b = wps[i];
+  const f = b.km > a.km ? (km - a.km) / (b.km - a.km) : 0;
+  const A = CITY_COORDS[a.city] || [9.5, -13.7], B = CITY_COORDS[b.city] || A;
+  return [A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f];
+};
+// 9°41'18" N, 12°58'42" W
+const fmtDms = (lat, lon) => {
+  const one = (v, pos, neg) => {
+    const a = Math.abs(v); let d = Math.floor(a); let m = Math.floor((a - d) * 60); let sec = Math.round(((a - d) * 60 - m) * 60);
+    if (sec === 60) { sec = 0; m += 1; } if (m === 60) { m = 0; d += 1; }
+    return `${d}°${pad2(m)}'${pad2(sec)}" ${v >= 0 ? pos : neg}`;
+  };
+  return `${one(lat, 'N', 'S')}, ${one(lon, 'E', 'W')}`;
+};
+const fmtTs = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+
 // ─── Tariff: fixed price per DUT, whatever the route or the cargo ─────
 // 10 EUR, collected in GNF at the reference rate below (adjust if needed).
 const TARIFF = { priceEur: 10, eurToGnf: 10000 };
@@ -83,13 +106,31 @@ const DUT_GOODS = [
   { code: 'OR', label: 'Or brut', unit: 'kg', cat: 'Minerai' },
 ];
 
-// ─── Clock: starts on 30/04/2026 09:38 and runs in real time ────
-const DEMO_T0 = Date.now();
-const DEMO_BASE = new Date(2026, 3, 30, 9, 38, 0).getTime();
-const demoNow = () => DEMO_BASE + (Date.now() - DEMO_T0);
+// ─── Clock: real date and time of the browser ──────────────────────
+// The sample data are generated relative to the moment they are created
+// (first visit or "Réinitialiser les données"), so every date stays coherent
+// with today.
+const demoNow = () => Date.now();
 const DAY = 86400000, MIN = 60000;
-const at = (d, h = 9, m = 0) => new Date(2026, 3, d, h, m).getTime();
 const pad2 = (n) => String(n).padStart(2, '0');
+// A date typed in an <input type="date"> ("AAAA-MM-JJ") is read in LOCAL time
+// (new Date('AAAA-MM-JJ') would be UTC midnight and can move to the previous
+// day). Noon keeps it on the same calendar day whatever the time zone or DST.
+const fromDateInput = (str) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], 12, 0, 0, 0).getTime() : null;
+};
+const toDateInput = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+const sameDay = (a, b) => toDateInput(a) === toDateInput(b);
+// Time zone label of the browser clock ("GMT" in Guinea).
+const tzLabel = (ms = demoNow()) => {
+  const o = -new Date(ms).getTimezoneOffset();
+  if (!o) return 'GMT';
+  const h = Math.floor(Math.abs(o) / 60), m = Math.abs(o) % 60;
+  return `GMT${o > 0 ? '+' : '-'}${h}${m ? ':' + pad2(m) : ''}`;
+};
+// DUT number: year and month of issue, then the sequence number.
+const dutIdFor = (ms, n) => { const d = new Date(ms); return `DUT-${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${String(n).padStart(5, '0')}`; };
 const fmtD = (ms) => { const d = new Date(ms); return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`; };
 const fmtT = (ms) => { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 const fmtDT = (ms) => `${fmtD(ms)}, ${fmtT(ms)}`;
@@ -109,8 +150,44 @@ const PROVIDERS = {
   cash: { label: 'Espèces au guichet DNTT', tag: 'CASH', color: '#0F8C49' },
 };
 
+// ─── Accounts: helpers (prototype, nothing is really sent) ─────────
+const uid = (p) => `${p}-${Math.random().toString(36).slice(2, 8)}`;
+// Password of the sample accounts that are already active.
+const DEMO_PASSWORD = 'Transport@224';
+// Not a real protection: the prototype only avoids keeping chosen passwords in clear.
+const hashPwd = (p) => 'h' + [...String(p)].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7).toString(36);
+const genTempPassword = () => {
+  const L = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+  const r = (n) => Math.floor(Math.random() * n);
+  return `${L[r(L.length)]}${L[r(L.length)]}${L[r(L.length)]}-${1000 + r(9000)}`;
+};
+const PLATFORM_URL = 'dut.gov.gn';
+const isEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e || '').trim());
+// Simulated SMS or e-mail carrying the login and the temporary password.
+// kind: 'create' (account created), 'resend' (sent again by the DNTT), 'reset' (forgotten password).
+const credentialMessage = (tr, account, kind, when) => {
+  const sms = account.channel === 'sms';
+  const intro = kind === 'reset' ? 'réinitialisation de votre mot de passe' : kind === 'resend' ? 'nouveaux identifiants de connexion' : 'votre compte transporteur est créé';
+  const text = sms
+    ? `DNTT, DUT : ${intro}. Identifiant : ${account.login}. Mot de passe temporaire : ${account.tempPassword}. Connectez-vous sur ${PLATFORM_URL} et choisissez votre mot de passe.`
+    : `Bonjour ${tr.contact},\n\n${kind === 'reset' ? 'Vous avez demandé la réinitialisation de votre mot de passe.' : kind === 'resend' ? 'La DNTT vous envoie de nouveaux identifiants de connexion.' : `La Direction Nationale des Transports Terrestres a enregistré ${tr.kind === 'company' ? 'votre société' : 'votre dossier'} (${tr.id}) et créé votre compte sur la plateforme du Document Unique de Transport.`}\n\nIdentifiant : ${account.login}\nMot de passe temporaire : ${account.tempPassword}\n\nConnectez-vous sur ${PLATFORM_URL} : vous devrez choisir votre propre mot de passe à la première connexion.\n\nDNTT, ${DNTT_HQ.address}. Numéro vert ${DNTT_HQ.greenLine}.`;
+  return {
+    id: uid('MSG'), at: when || account.sentAt || demoNow(), transporterId: tr.id, kind, channel: account.channel,
+    to: sms ? tr.phone : account.login,
+    subject: sms ? null : (kind === 'reset' ? 'Réinitialisation de votre mot de passe DUT' : 'Vos identifiants pour la plateforme DUT'),
+    text,
+  };
+};
+
 // ─── Seed data ─────────────────────────────────────────────────────
 const seedState = () => {
+  // Sample timeline written as "day d of a 30-day window ending today, at h:m",
+  // then shifted so that the reference moment (day 30, 09:38) is the current
+  // time of the browser: every sample date is relative to today.
+  const T0 = demoNow();
+  const at = (d, h = 9, m = 0) => T0 - (30 - d) * DAY - ((9 * 60 + 38) - (h * 60 + m)) * MIN;
+  const ids = {};
+  const I = (n) => ids[n];
   const transporters = [
     { id: 'TRP-04812', kind: 'company', name: 'TRANSPORTS DIALLO & FRÈRES', short: 'Diallo & Frères', contact: 'Mamadou Saliou Diallo', doc: 'RCCM/CKY/2019/B/04812', nif: '7053219K', city: 'Conakry', address: 'Km 36, Route de Kindia, Sonfonia, Conakry', phone: '+224 622 14 88 03', email: 'contact@diallo-transports.gn', since: 2007,
       payAccount: { provider: 'orange', number: '+224 622 14 88 03', holder: 'Transports Diallo & Frères', mandate: true, autoPay: false } },
@@ -122,8 +199,12 @@ const seedState = () => {
     { id: 'TRP-05126', kind: 'company', name: 'SAHEL CARGO SA', short: 'Sahel Cargo', contact: 'Aboubacar Camara', doc: 'RCCM/KIN/B/2012/00738', nif: '4410093D', city: 'Kindia', address: 'Centre-ville, Kindia', phone: '+224 622 90 14 66', email: 'sahelcargo@orange.gn', since: 2012, payAccount: null },
     { id: 'IND-44218', kind: 'individual', name: 'Sékou Soumah', short: 'Sékou Soumah', contact: 'Sékou Soumah', doc: 'CNI 094-2018-0044218', nif: 'CNI-7053219K', city: 'Coyah', address: 'Quartier Manéah, Coyah', phone: '+224 622 04 18 77', email: 'sekou.soumah@gmail.com', since: 2018,
       payAccount: { provider: 'orange', number: '+224 622 04 18 77', holder: 'Sékou Soumah', mandate: false, autoPay: false } },
-    { id: 'IND-31907', kind: 'individual', name: 'Mariama Kourouma', short: 'Mariama Kourouma', contact: 'Mariama Kourouma', doc: 'CNI 071-2020-0031907', nif: 'CNI-3190711', city: 'Mamou', address: 'Petel, Mamou', phone: '+224 669 07 31 90', email: '', since: 2020, payAccount: null },
+    { id: 'IND-31907', kind: 'individual', name: 'Mariama Kourouma', short: 'Mariama Kourouma', contact: 'Mariama Kourouma', doc: 'CNI 071-2020-0031907', nif: 'CNI-3190711', city: 'Mamou', address: 'Petel, Mamou', phone: '+224 669 07 31 90', email: 'mariama.kourouma@gmail.com', since: 2020, payAccount: null },
   ];
+  // Transporter card (issued by the DNTT): validity relative to today.
+  const cardDays = { 'TRP-04812': 38, 'TRP-08231': 412, 'TRP-02194': 190, 'TRP-09317': 655, 'TRP-05126': 96, 'IND-44218': 281, 'IND-31907': 530 };
+  transporters.forEach(t => { t.cardValidUntil = fromDateInput(toDateInput(T0 + cardDays[t.id] * DAY)); });
+  const cardOf = (id) => transporters.find(t => t.id === id).cardValidUntil;
   const vehicles = [
     { plate: 'RC-4821-AC', transporterId: 'TRP-04812', type: 'Camion-citerne', brand: 'Mercedes Actros', year: 2021, capacity: 32, driver: 'Ousmane Bah', driverPhone: '+224 620 11 48 21', status: 'active' },
     { plate: 'RC-3107-AB', transporterId: 'TRP-04812', type: 'Semi-remorque', brand: 'Renault K460', year: 2019, capacity: 40, driver: 'Sékou Camara', driverPhone: '+224 621 30 71 07', status: 'active' },
@@ -137,43 +218,59 @@ const seedState = () => {
     { plate: 'RG-7142-CO', transporterId: 'IND-44218', type: 'Pick-up', brand: 'Toyota Hilux', year: 2018, capacity: 1.5, driver: 'Sékou Soumah', driverPhone: '+224 622 04 18 77', status: 'active' },
     { plate: 'MM-3190-B', transporterId: 'IND-31907', type: 'Camionnette', brand: 'Isuzu NPR', year: 2015, capacity: 4, driver: 'Mariama Kourouma', driverPhone: '+224 669 07 31 90', status: 'active' },
   ];
-  const mk = (o) => {
+  // Drivers registry, built from the main driver of each vehicle.
+  const drivers = [];
+  vehicles.forEach(v => {
+    let d = drivers.find(x => x.transporterId === v.transporterId && x.name === v.driver);
+    if (!d) {
+      const digits = v.driverPhone.replace(/\D/g, '').slice(-6);
+      d = { id: `CND-${digits}`, transporterId: v.transporterId, name: v.driver, phone: v.driverPhone, license: `GN-PC-${digits}`, licenseCat: v.capacity > 3.5 ? 'C' : 'B', status: 'active' };
+      drivers.push(d);
+    }
+    v.driverId = d.id;
+  });
+  const mk = ({ n, ...o }) => {
     const g = DUT_GOODS.find(x => x.code === o.goodsCode);
     const f = computeFee(o);
+    ids[n] = dutIdFor(o.issuedAt, n);
     return {
       goods: g.label, unit: g.unit, value: 0, officer: 'F. Camara', departure: o.issuedAt, history: [],
-      ...o, km: f.km, amount: f.total, due: o.due || (o.issuedAt + 2 * DAY),
+      ...o, id: ids[n], km: f.km, amount: f.total, due: o.due || (o.issuedAt + 2 * DAY),
     };
   };
-  const pay = (method, by, when, ref) => ({ method, by, at: when, ref, number: null });
+  const pay = (method, by, when, suffix) => {
+    const d = new Date(when);
+    const ref = method === 'cash' ? `CASH-${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${suffix}` : `KKP-${d.getFullYear()}-${suffix}`;
+    return { method, by, at: when, ref, number: null };
+  };
   const bills = [
-    mk({ id: 'DUT-2026-04-08836', transporterId: 'TRP-04812', from: 'Conakry', to: 'Nzérékoré', goodsCode: 'CAR', qty: 22000, unit: 'litres', value: 264000000, vehicle: 'RC-1244-AE', driver: 'Fatoumata Touré', issuedAt: at(30, 8, 52), status: 'pending' }),
-    mk({ id: 'DUT-2026-04-08832', transporterId: 'TRP-04812', from: 'Conakry', to: 'Labé', goodsCode: 'RIZ', qty: 980, unit: 'sacs 50kg', value: 41000000, vehicle: 'RC-7715-AD', driver: 'Amadou Barry', issuedAt: at(30, 8, 10), status: 'paid', payment: pay('orange', 'transporter', at(30, 8, 41), 'KKP-2026-B81C04') }),
-    mk({ id: 'DUT-2026-04-08821', transporterId: 'TRP-04812', from: 'Kamsar', to: 'Conakry', goodsCode: 'BAUX', qty: 32, unit: 'tonnes', value: 18500000, vehicle: 'RC-4821-AC', driver: 'Ousmane Bah', issuedAt: at(28, 14, 32), status: 'paid', payment: pay('orange', 'transporter', at(28, 16, 8), 'KKP-2026-A4F71B') }),
-    mk({ id: 'DUT-2026-04-08754', transporterId: 'TRP-04812', from: 'Conakry', to: 'Kankan', goodsCode: 'CIM', qty: 760, unit: 'sacs 50kg', value: 52000000, vehicle: 'RC-3107-AB', driver: 'Sékou Camara', issuedAt: at(24, 10, 5), status: 'paid', payment: pay('mandate', 'officer', at(24, 10, 7), 'KKP-2026-77D2E9') }),
-    mk({ id: 'DUT-2026-04-08698', transporterId: 'TRP-04812', from: 'Boké', to: 'Conakry', goodsCode: 'BAUX', qty: 28, unit: 'tonnes', value: 16000000, vehicle: 'RC-9032-AB', driver: 'Ibrahima Sow', issuedAt: at(21, 11, 20), due: at(23, 18, 0), status: 'pending' }),
-    mk({ id: 'DUT-2026-04-08603', transporterId: 'TRP-04812', from: 'Kankan', to: 'Siguiri', goodsCode: 'CIM', qty: 540, unit: 'sacs 50kg', value: 21000000, vehicle: 'RC-3107-AB', driver: 'Sékou Camara', issuedAt: at(15, 9, 40), due: at(17, 18, 0), status: 'expired' }),
-    mk({ id: 'DUT-2026-04-08834', transporterId: 'TRP-08231', from: 'Boffa', to: 'Conakry', goodsCode: 'CIM', qty: 900, unit: 'sacs 50kg', value: 38000000, vehicle: 'RC-2914-G', driver: 'Mamadou Sylla', issuedAt: at(30, 8, 30), status: 'paid', payment: pay('mandate', 'auto', at(30, 8, 30), 'KKP-2026-C0A118') }),
-    mk({ id: 'DUT-2026-04-08818', transporterId: 'TRP-09317', from: 'Sangarédi', to: 'Kamsar', goodsCode: 'BAUX', qty: 30, unit: 'tonnes', value: 17000000, vehicle: 'BK-3340-G', driver: 'Alpha Condé', issuedAt: at(27, 15, 2), status: 'paid', officer: 'M. Sylla', payment: pay('cash', 'officer', at(27, 15, 10), 'CASH-0427-0031') }),
-    mk({ id: 'DUT-2026-04-08817', transporterId: 'TRP-02194', from: 'Labé', to: 'Mamou', goodsCode: 'MAR', qty: 6, unit: 'tonnes', value: 9000000, vehicle: 'LB-1023-F', driver: 'Boubacar Diallo', issuedAt: at(27, 9, 12), status: 'paid', payment: pay('cash', 'officer', at(27, 9, 20), 'CASH-0427-0012') }),
-    mk({ id: 'DUT-2026-04-08812', transporterId: 'TRP-05126', from: 'Kindia', to: 'Conakry', goodsCode: 'CAR', qty: 18000, unit: 'litres', value: 205000000, vehicle: 'KD-5126-C', driver: 'Lansana Kaba', issuedAt: at(29, 16, 45), status: 'pending' }),
-    mk({ id: 'DUT-2026-04-08807', transporterId: 'TRP-08231', from: 'Conakry', to: 'Faranah', goodsCode: 'RIZ', qty: 600, unit: 'sacs 50kg', value: 25000000, vehicle: 'RC-2914-G', driver: 'Mamadou Sylla', issuedAt: at(23, 10, 0), due: at(25, 18, 0), status: 'expired' }),
-    mk({ id: 'DUT-2026-04-08819', transporterId: 'IND-44218', from: 'Coyah', to: 'Conakry', goodsCode: 'MAR', qty: 1.2, unit: 'tonnes', value: 3500000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(30, 7, 55), status: 'pending' }),
-    mk({ id: 'DUT-2026-04-08711', transporterId: 'IND-44218', from: 'Forécariah', to: 'Coyah', goodsCode: 'MAR', qty: 1.4, unit: 'tonnes', value: 2800000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(24, 8, 15), status: 'paid', payment: pay('orange', 'transporter', at(24, 8, 40), 'KKP-2026-1F09A2') }),
-    mk({ id: 'DUT-2026-04-08599', transporterId: 'IND-44218', from: 'Coyah', to: 'Kindia', goodsCode: 'MAR', qty: 1.1, unit: 'tonnes', value: 2100000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(17, 7, 30), status: 'paid', payment: pay('cash', 'officer', at(17, 7, 45), 'CASH-0417-0004') }),
-    mk({ id: 'DUT-2026-04-08816', transporterId: 'IND-31907', from: 'Mamou', to: 'Kindia', goodsCode: 'MAR', qty: 3, unit: 'tonnes', value: 4200000, vehicle: 'MM-3190-B', driver: 'Mariama Kourouma', issuedAt: at(29, 10, 5), status: 'pending' }),
+    mk({ n: '08836', transporterId: 'TRP-04812', from: 'Conakry', to: 'Nzérékoré', goodsCode: 'CAR', qty: 22000, unit: 'litres', value: 264000000, vehicle: 'RC-1244-AE', driver: 'Fatoumata Touré', issuedAt: at(30, 8, 52), status: 'pending' }),
+    mk({ n: '08832', transporterId: 'TRP-04812', from: 'Conakry', to: 'Labé', goodsCode: 'RIZ', qty: 980, unit: 'sacs 50kg', value: 41000000, vehicle: 'RC-7715-AD', driver: 'Amadou Barry', issuedAt: at(30, 8, 10), status: 'paid', payment: pay('orange', 'transporter', at(30, 8, 41), 'B81C04') }),
+    mk({ n: '08821', transporterId: 'TRP-04812', from: 'Kamsar', to: 'Conakry', goodsCode: 'BAUX', qty: 32, unit: 'tonnes', value: 18500000, vehicle: 'RC-4821-AC', driver: 'Ousmane Bah', issuedAt: at(28, 14, 32), status: 'paid', payment: pay('orange', 'transporter', at(28, 16, 8), 'A4F71B') }),
+    mk({ n: '08754', transporterId: 'TRP-04812', from: 'Conakry', to: 'Kankan', goodsCode: 'CIM', qty: 760, unit: 'sacs 50kg', value: 52000000, vehicle: 'RC-3107-AB', driver: 'Sékou Camara', issuedAt: at(24, 10, 5), status: 'paid', payment: pay('mandate', 'officer', at(24, 10, 7), '77D2E9') }),
+    mk({ n: '08698', transporterId: 'TRP-04812', from: 'Boké', to: 'Conakry', goodsCode: 'BAUX', qty: 28, unit: 'tonnes', value: 16000000, vehicle: 'RC-9032-AB', driver: 'Ibrahima Sow', issuedAt: at(21, 11, 20), due: at(23, 18, 0), status: 'pending' }),
+    mk({ n: '08603', transporterId: 'TRP-04812', from: 'Kankan', to: 'Siguiri', goodsCode: 'CIM', qty: 540, unit: 'sacs 50kg', value: 21000000, vehicle: 'RC-3107-AB', driver: 'Sékou Camara', issuedAt: at(15, 9, 40), due: at(17, 18, 0), status: 'expired' }),
+    mk({ n: '08834', transporterId: 'TRP-08231', from: 'Boffa', to: 'Conakry', goodsCode: 'CIM', qty: 900, unit: 'sacs 50kg', value: 38000000, vehicle: 'RC-2914-G', driver: 'Mamadou Sylla', issuedAt: at(30, 8, 30), status: 'paid', payment: pay('mandate', 'auto', at(30, 8, 30), 'C0A118') }),
+    mk({ n: '08818', transporterId: 'TRP-09317', from: 'Sangarédi', to: 'Kamsar', goodsCode: 'BAUX', qty: 30, unit: 'tonnes', value: 17000000, vehicle: 'BK-3340-G', driver: 'Alpha Condé', issuedAt: at(27, 15, 2), status: 'paid', officer: 'M. Sylla', payment: pay('cash', 'officer', at(27, 15, 10), '0031') }),
+    mk({ n: '08817', transporterId: 'TRP-02194', from: 'Labé', to: 'Mamou', goodsCode: 'MAR', qty: 6, unit: 'tonnes', value: 9000000, vehicle: 'LB-1023-F', driver: 'Boubacar Diallo', issuedAt: at(27, 9, 12), status: 'paid', payment: pay('cash', 'officer', at(27, 9, 20), '0012') }),
+    mk({ n: '08812', transporterId: 'TRP-05126', from: 'Kindia', to: 'Conakry', goodsCode: 'CAR', qty: 18000, unit: 'litres', value: 205000000, vehicle: 'KD-5126-C', driver: 'Lansana Kaba', issuedAt: at(29, 16, 45), status: 'pending' }),
+    mk({ n: '08807', transporterId: 'TRP-08231', from: 'Conakry', to: 'Faranah', goodsCode: 'RIZ', qty: 600, unit: 'sacs 50kg', value: 25000000, vehicle: 'RC-2914-G', driver: 'Mamadou Sylla', issuedAt: at(23, 10, 0), due: at(25, 18, 0), status: 'expired' }),
+    mk({ n: '08819', transporterId: 'IND-44218', from: 'Coyah', to: 'Conakry', goodsCode: 'MAR', qty: 1.2, unit: 'tonnes', value: 3500000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(30, 7, 55), status: 'pending' }),
+    mk({ n: '08711', transporterId: 'IND-44218', from: 'Forécariah', to: 'Coyah', goodsCode: 'MAR', qty: 1.4, unit: 'tonnes', value: 2800000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(24, 8, 15), status: 'paid', payment: pay('orange', 'transporter', at(24, 8, 40), '1F09A2') }),
+    mk({ n: '08599', transporterId: 'IND-44218', from: 'Coyah', to: 'Kindia', goodsCode: 'MAR', qty: 1.1, unit: 'tonnes', value: 2100000, vehicle: 'RG-7142-CO', driver: 'Sékou Soumah', issuedAt: at(17, 7, 30), status: 'paid', payment: pay('cash', 'officer', at(17, 7, 45), '0004') }),
+    mk({ n: '08816', transporterId: 'IND-31907', from: 'Mamou', to: 'Kindia', goodsCode: 'MAR', qty: 3, unit: 'tonnes', value: 4200000, vehicle: 'MM-3190-B', driver: 'Mariama Kourouma', issuedAt: at(29, 10, 5), status: 'pending' }),
   ];
 
   // Trips: 08821 is on the road (paired), 08754 has arrived.
   const wp21 = routeWaypoints('Kamsar', 'Conakry');
   const wp54 = routeWaypoints('Conakry', 'Kankan');
   const trips = {
-    'DUT-2026-04-08821': { status: 'in_progress', startedAt: at(30, 6, 14), progress: 0.58, offline: false, queued: 0, pings: 812, lastPingAt: demoNow(),
+    [I('08821')]: { status: 'in_progress', startedAt: at(30, 6, 14), progress: 0.58, offline: false, queued: 0, pings: 812, lastPingAt: demoNow(),
       events: [
         { at: at(30, 6, 14), kind: 'start', text: `Départ de ${wp21[0].city}, suivi activé` },
         ...wp21.slice(1, -1).filter(w => w.km / wp21[wp21.length - 1].km < 0.58).map((w, i) => ({ at: at(30, 7 + i, 30), kind: 'auto', text: `Passage ${w.city} (GPS)` })),
       ] },
-    'DUT-2026-04-08754': { status: 'arrived', startedAt: at(24, 11, 0), arrivedAt: at(25, 4, 40), progress: 1, offline: false, queued: 0, pings: 2041, lastPingAt: at(25, 4, 40),
+    [I('08754')]: { status: 'arrived', startedAt: at(24, 11, 0), arrivedAt: at(25, 4, 40), progress: 1, offline: false, queued: 0, pings: 2041, lastPingAt: at(25, 4, 40),
       events: [
         { at: at(24, 11, 0), kind: 'start', text: 'Départ de Conakry, suivi activé' },
         { at: at(24, 17, 12), kind: 'control', text: 'Contrôle DNTT Mamou, conforme (K. Soumah)' },
@@ -181,19 +278,19 @@ const seedState = () => {
       ] },
   };
   const pairings = {
-    'DUT-2026-04-08821': { code: '582104', createdAt: at(30, 5, 50), expiresAt: at(30, 6, 5), by: 'transporter', status: 'linked', device: 'Samsung Galaxy A14', linkedAt: at(30, 6, 2), via: 'code' },
-    'DUT-2026-04-08754': { code: '730215', createdAt: at(24, 10, 40), expiresAt: at(24, 10, 55), by: 'officer', status: 'linked', device: 'Tecno Spark 10', linkedAt: at(24, 10, 46), via: 'qr' },
+    [I('08821')]: { code: '582104', createdAt: at(30, 5, 50), expiresAt: at(30, 6, 5), by: 'transporter', status: 'linked', device: 'Samsung Galaxy A14', linkedAt: at(30, 6, 2), via: 'code' },
+    [I('08754')]: { code: '730215', createdAt: at(24, 10, 40), expiresAt: at(24, 10, 55), by: 'officer', status: 'linked', device: 'Tecno Spark 10', linkedAt: at(24, 10, 46), via: 'qr' },
   };
   const passages = [
-    { id: 'PSG-1', billId: 'DUT-2026-04-08818', plate: 'BK-3340-G', post: 'Poste de Coyah', at: at(30, 9, 18), result: 'ok', agent: 'F. Camara', note: 'Conforme' },
+    { id: 'PSG-1', billId: I('08818'), plate: 'BK-3340-G', post: 'Poste de Coyah', at: at(30, 9, 18), result: 'ok', agent: 'F. Camara', note: 'Conforme' },
     { id: 'PSG-2', billId: null, plate: 'RC-1108-G', post: 'Poste de Coyah', at: at(30, 8, 42), result: 'flag', agent: 'F. Camara', note: 'Aucun DUT valide, véhicule immobilisé' },
   ];
   const notifications = [
-    { id: 'N1', to: 'TRP-04812', at: at(30, 8, 52), kind: 'bill', billId: 'DUT-2026-04-08836', text: 'Nouveau DUT émis : DUT-2026-04-08836 (Conakry vers Nzérékoré)', read: false },
-    { id: 'N2', to: 'TRP-04812', at: at(30, 8, 41), kind: 'paid', billId: 'DUT-2026-04-08832', text: 'Paiement reçu pour DUT-2026-04-08832', read: false },
-    { id: 'N3', to: 'TRP-04812', at: at(29, 9, 0), kind: 'warn', text: 'Carte transporteur : expire dans 38 jours (07/06/2026)', read: false },
-    { id: 'N4', to: 'IND-44218', at: at(30, 7, 55), kind: 'bill', billId: 'DUT-2026-04-08819', text: 'Nouveau DUT à régler : DUT-2026-04-08819 (Coyah vers Conakry)', read: false },
-    { id: 'N5', to: 'officer', at: at(30, 8, 41), kind: 'paid', billId: 'DUT-2026-04-08832', text: 'Diallo & Frères a réglé DUT-2026-04-08832', read: false },
+    { id: 'N1', to: 'TRP-04812', at: at(30, 8, 52), kind: 'bill', billId: I('08836'), text: `Nouveau DUT émis : ${I('08836')} (Conakry vers Nzérékoré)`, read: false },
+    { id: 'N2', to: 'TRP-04812', at: at(30, 8, 41), kind: 'paid', billId: I('08832'), text: `Paiement reçu pour ${I('08832')}`, read: false },
+    { id: 'N3', to: 'TRP-04812', at: at(29, 9, 0), kind: 'warn', text: `Carte transporteur : expire dans 38 jours (${fmtD(cardOf('TRP-04812'))})`, read: false },
+    { id: 'N4', to: 'IND-44218', at: at(30, 7, 55), kind: 'bill', billId: I('08819'), text: `Nouveau DUT à régler : ${I('08819')} (Coyah vers Conakry)`, read: false },
+    { id: 'N5', to: 'officer', at: at(30, 8, 41), kind: 'paid', billId: I('08832'), text: `Diallo & Frères a réglé ${I('08832')}`, read: false },
     { id: 'N6', to: 'officer', at: at(30, 8, 42), kind: 'warn', text: 'Poste de Coyah : véhicule RC-1108-G sans DUT valide', read: false },
   ];
   const audit = [];
@@ -204,22 +301,44 @@ const seedState = () => {
     if (b.status === 'expired') audit.push({ billId: b.id, at: b.due, who: 'Système', what: 'Échéance dépassée : DUT expiré', tone: 'bad' });
   });
   Object.entries(pairings).forEach(([id, p]) => audit.push({ billId: id, at: p.linkedAt, who: 'Application Conducteur', what: `Téléphone du conducteur lié (${p.device})`, tone: 'good' }));
+  // Platform accounts: always created by the DNTT, login = e-mail address.
+  const acc = (id, status, extra = {}) => {
+    const t = transporters.find(x => x.id === id);
+    const created = at(30 - ((t.since * 7) % 25) - 3, 10, 0);
+    return { login: t.email, status, channel: 'email', createdAt: created, createdBy: 'F. Camara', sentAt: status === 'created' ? null : created,
+      activatedAt: status === 'active' ? created + 3 * 3600000 : null, lastLoginAt: status === 'active' ? at(30, 7, 50) : null,
+      password: status === 'active' ? hashPwd(DEMO_PASSWORD) : null, demoPassword: status === 'active' ? DEMO_PASSWORD : null,
+      tempPassword: null, mustChange: false, ...extra };
+  };
+  const accounts = {
+    'TRP-04812': acc('TRP-04812', 'active'),
+    'TRP-08231': acc('TRP-08231', 'active'),
+    'TRP-02194': acc('TRP-02194', 'pending', { channel: 'sms', tempPassword: 'TFS-4821', mustChange: true }),
+    'TRP-09317': acc('TRP-09317', 'active'),
+    'TRP-05126': acc('TRP-05126', 'created'),
+    'IND-44218': acc('IND-44218', 'active', { channel: 'sms' }),
+    'IND-31907': acc('IND-31907', 'pending', { channel: 'sms', tempPassword: 'MKR-7302', mustChange: true }),
+  };
+  const messages = [];
+  ['TRP-02194', 'IND-31907'].forEach(id => messages.push(credentialMessage(transporters.find(x => x.id === id), accounts[id], 'create')));
   return {
-    v: 3, seq: 8837, transporters, vehicles, bills, trips, pairings, passages, notifications, audit,
+    v: 4, seq: 8837, transporters, vehicles, drivers, bills, trips, pairings, passages, notifications, audit, accounts, messages,
+    // Who is signed in to each transporter space (the sample accounts are signed in).
+    sessions: { company: 'TRP-04812', individual: 'IND-44218' }, loginPrefill: {},
     officer: { name: 'Fatoumata Camara', initials: 'FC', role: 'Inspectrice principale, DNTT Conakry', badge: 'DNTT-INS-0418', office: 'DNTT, siège de Conakry', email: 'f.camara@dntt.gov.gn', phone: '+224 622 04 71 88' },
-    driverPhone: { billId: 'DUT-2026-04-08821', sms: [] },
+    driverPhone: { billId: I('08821'), sms: [] },
     inspector: { post: 'Poste de Coyah', agent: 'F. Camara', online: true },
   };
 };
 
 // ─── Store core ────────────────────────────────────────────────────
-const DUT_STORE_KEY = 'dut-prototype-state-v3';
+const DUT_STORE_KEY = 'dut-prototype-state-v4';
 const dutStore = (() => {
   let state;
   try {
     const raw = window.localStorage.getItem(DUT_STORE_KEY);
     state = raw ? JSON.parse(raw) : null;
-    if (!state || state.v !== 3) state = null;
+    if (!state || state.v !== 4) state = null;
   } catch (e) { state = null; }
   if (!state) state = seedState();
   const subs = new Set();
@@ -251,6 +370,15 @@ const sel = {
   billsOf: (s, tid) => s.bills.filter(b => b.transporterId === tid),
   vehiclesOf: (s, tid) => s.vehicles.filter(v => v.transporterId === tid),
   vehicle: (s, plate) => s.vehicles.find(v => v.plate === plate),
+  driversOf: (s, tid) => (s.drivers || []).filter(d => d.transporterId === tid),
+  driver: (s, id) => (s.drivers || []).find(d => d.id === id),
+  account: (s, tid) => (s.accounts || {})[tid] || null,
+  accountByLogin: (s, login) => {
+    const l = String(login || '').trim().toLowerCase();
+    const e = Object.entries(s.accounts || {}).find(([, a]) => a.login && a.login.toLowerCase() === l);
+    return e ? { tid: e[0], account: e[1] } : null;
+  },
+  messagesOf: (s, tid) => (s.messages || []).filter(m => m.transporterId === tid).sort((a, b) => b.at - a.at),
   isOverdue: (b) => b.status === 'pending' && b.due < demoNow(),
   auditOf: (s, id) => s.audit.filter(a => a.billId === id).sort((a, b) => a.at - b.at),
   notifs: (s, to) => s.notifications.filter(n => n.to === to).sort((a, b) => b.at - a.at),
@@ -264,10 +392,9 @@ const sel = {
 };
 
 // ─── Actions ───────────────────────────────────────────────────────
-const uid = (p) => `${p}-${Math.random().toString(36).slice(2, 8)}`;
 const notify = (s, to, text, extra = {}) => [{ id: uid('N'), to, at: demoNow(), text, read: false, ...extra }, ...s.notifications];
 const log = (s, billId, who, what, tone) => [...s.audit, { billId, at: demoNow(), who, what, tone }];
-const refGen = (m) => (m === 'cash' ? 'CASH-' : 'KKP-2026-') + Math.random().toString(16).slice(2, 8).toUpperCase();
+const refGen = (m) => { const d = new Date(demoNow()); return (m === 'cash' ? `CASH-${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-` : `KKP-${d.getFullYear()}-`) + Math.random().toString(16).slice(2, 8).toUpperCase(); };
 
 const dutActions = {
   reset: () => dutStore.reset(),
@@ -278,7 +405,7 @@ const dutActions = {
       const g = DUT_GOODS.find(x => x.code === form.goodsCode) || DUT_GOODS[0];
       const f = computeFee(form);
       const now = demoNow();
-      const id = `DUT-2026-04-${String(s.seq).padStart(5, '0')}`;
+      const id = dutIdFor(now, s.seq);
       created = {
         id, transporterId: form.transporterId, from: form.from, to: form.to, goodsCode: g.code, goods: g.label,
         qty: +form.qty, unit: form.unit || g.unit, value: +form.value || 0, vehicle: form.vehicle, driver: form.driver,
@@ -286,7 +413,7 @@ const dutActions = {
         km: f.km, amount: f.total, status: 'pending', note: form.note || '',
       };
       const tr = sel.transporter(s, form.transporterId);
-      let notifications = notify(s, form.transporterId, `Nouveau DUT à régler : ${id} (${form.from} vers ${form.to}), ${fmtGNF(f.total)}`, { kind: 'bill', billId: id });
+      let notifications = notify(s, form.transporterId, `Nouveau DUT à régler : ${id} (${form.from} vers ${form.to}, départ le ${fmtD(created.departure)}), ${fmtGNF(f.total)}`, { kind: 'bill', billId: id });
       let audit = log(s, id, 'F. Camara', 'DUT émis', 'good');
       audit = [...audit, { billId: id, at: now + 1000, who: 'Système', what: `Notification SMS envoyée au ${tr ? tr.phone : 'transporteur'}` }];
       return { seq: s.seq + 1, bills: [created, ...s.bills], notifications, audit };
@@ -299,14 +426,35 @@ const dutActions = {
     return created;
   },
 
-  payBill: (billId, { method, by, number, received }) => {
+  // Change a DUT that is not paid yet (the price stays the fixed price).
+  updateBill: (billId, patch) => dutStore.set(s => {
+    const b = sel.bill(s, billId);
+    if (!b || b.status !== 'pending') return {};
+    const next = { ...b, ...patch };
+    const g = DUT_GOODS.find(x => x.code === next.goodsCode) || DUT_GOODS[0];
+    next.goods = g.label;
+    next.qty = +next.qty; next.value = +next.value || 0;
+    next.km = roadKm(next.from, next.to);
+    const labels = { from: 'départ', to: 'arrivée', departure: 'date de départ', goodsCode: 'marchandise', qty: 'quantité', unit: 'unité', value: 'valeur déclarée', vehicle: 'véhicule', driver: 'conducteur', note: 'observation' };
+    const changed = Object.keys(labels).filter(k => String(b[k] ?? '') !== String(next[k] ?? ''));
+    if (!changed.length) return {};
+    const fmtV = (k, v) => k === 'departure' ? fmtD(v) : k === 'goodsCode' ? (DUT_GOODS.find(x => x.code === v) || {}).label : v;
+    const what = `DUT modifié avant paiement : ${changed.map(k => `${labels[k]} ${fmtV(k, next[k])}`).join(', ')}`;
+    return {
+      bills: s.bills.map(x => x.id === billId ? next : x),
+      audit: log(s, billId, 'F. Camara', what),
+      notifications: notify(s, b.transporterId, `${billId} modifié par la DNTT (${changed.map(k => labels[k]).join(', ')})`, { kind: 'bill', billId }),
+    };
+  }),
+
+  payBill: (billId, { method, by, number, received, provider: prov }) => {
     dutStore.set(s => {
       const b = sel.bill(s, billId);
       if (!b || b.status === 'paid') return {};
       const now = demoNow();
       const ref = refGen(method);
       const tr = sel.transporter(s, b.transporterId);
-      const provider = method === 'mandate' ? (tr && tr.payAccount ? tr.payAccount.provider : 'orange') : method;
+      const provider = prov || (method === 'mandate' ? (tr && tr.payAccount ? tr.payAccount.provider : 'orange') : method);
       const bills = s.bills.map(x => x.id === billId ? { ...x, status: 'paid', payment: { method, provider, by, at: now, ref, number: number || null, received: received || null } } : x);
       const who = by === 'officer' ? 'F. Camara (pour le transporteur)' : by === 'auto' ? 'Prélèvement automatique' : (tr ? tr.short : 'Transporteur');
       const how = method === 'cash' ? 'espèces au guichet' : method === 'mandate' ? `prélèvement ${PROVIDERS[provider].label} ${maskPhone(number || (tr && tr.payAccount && tr.payAccount.number))}` : PROVIDERS[method] ? PROVIDERS[method].label : method;
@@ -381,12 +529,21 @@ const dutActions = {
       notifications: notify(s, b.transporterId, `${b.vehicle} a démarré : ${b.from} vers ${b.to}`, { kind: 'track', billId }),
     };
   }),
+  // Network lost or back on the driver's phone. While offline, every GPS
+  // position and event is kept in the phone's sync queue (trip.queue).
   setOffline: (billId, offline) => dutStore.set(s => {
-    const t = s.trips[billId]; if (!t) return {};
+    const t = s.trips[billId]; if (!t || !!t.offline === !!offline) return {};
     const flushed = !offline && t.queued > 0;
+    const now = demoNow();
+    // Localities already reached when the network is lost are not queued again.
+    const b = sel.bill(s, billId);
+    const [la0, lo0] = routePosition(b.from, b.to, t.progress);
+    const nearDone = offline ? Object.entries(CITY_COORDS).filter(([, [la, lo]]) => Math.hypot((la - la0) * 111, (lo - lo0) * 111 * Math.cos(la * Math.PI / 180)) < 35).map(([c]) => c) : [];
     return {
-      trips: { ...s.trips, [billId]: { ...t, offline, queued: offline ? t.queued : 0, lastPingAt: offline ? t.lastPingAt : demoNow(),
-        events: flushed ? [...t.events, { at: demoNow(), kind: 'sync', text: `Réseau rétabli, ${t.queued} positions synchronisées` }] : offline ? [...t.events, { at: demoNow(), kind: 'offline', text: 'Réseau perdu, positions enregistrées sur le téléphone' }] : t.events } },
+      trips: { ...s.trips, [billId]: { ...t, offline, offlineSince: offline ? now : null, nearDone, queued: offline ? t.queued : 0, queue: offline ? (t.queue || []) : [],
+        lastSyncAt: offline ? (t.lastSyncAt || t.lastPingAt) : now, lastSyncCount: flushed ? t.queued : (t.lastSyncCount || 0),
+        lastPingAt: offline ? t.lastPingAt : now,
+        events: flushed ? [...t.events, { at: now, kind: 'sync', text: `Réseau rétabli, ${t.queued} éléments synchronisés` }] : offline ? [...t.events, { at: now, kind: 'offline', text: 'Réseau perdu, positions enregistrées sur le téléphone' }] : t.events } },
     };
   }),
   advanceTrip: (billId, delta) => dutStore.set(s => {
@@ -396,12 +553,41 @@ const dutActions = {
     const total = wps[wps.length - 1].km || 1;
     const p0 = t.progress, p1 = Math.min(1, p0 + delta);
     const events = [...t.events];
+    const now = demoNow();
+    const steps = Math.max(1, Math.round(delta * 200));
+    // Offline: GPS positions (and passages) wait in the phone's queue.
+    let queue = t.queue || [];
+    let added = 0;
+    let nearDone = t.nearDone || [];
+    if (t.offline) {
+      const fresh = [];
+      for (let i = 0; i < steps; i++) {
+        const pr = p0 + (p1 - p0) * ((i + 1) / steps);
+        const [lat, lon] = routePosition(b.from, b.to, pr);
+        const when = now - (steps - 1 - i) * 1000;
+        fresh.push({ kind: 'GPS', at: when, lat, lon, speed: 52 + Math.round(12 * Math.abs(Math.sin((t.pings + i) / 7))) });
+      }
+      // Localities passed near the road (automatic reading at the checkpoints).
+      const near = [...(t.nearDone || [])];
+      const withEvents = [];
+      fresh.forEach(g => {
+        withEvents.push(g);
+        Object.entries(CITY_COORDS).forEach(([city, [la, lo]]) => {
+          if (city === b.from || city === b.to || near.includes(city)) return;
+          const dKm = Math.hypot((la - g.lat) * 111, (lo - g.lon) * 111 * Math.cos(la * Math.PI / 180));
+          if (dKm < 35) { near.push(city); withEvents.push({ kind: 'EVENT', at: g.at, text: `Passage ${city}, plaque lue (auto)` }); }
+        });
+      });
+      fresh.length = 0; fresh.push(...withEvents);
+      nearDone = near;
+      added = fresh.length;
+      queue = [...fresh.reverse(), ...queue].slice(0, 400);
+    }
     wps.slice(1, -1).forEach(w => {
       const f = w.km / total;
-      if (f > p0 && f <= p1) events.push({ at: demoNow(), kind: 'auto', text: `Passage ${w.city} (GPS)${t.offline ? ', en attente de réseau' : ''}` });
+      if (f > p0 && f <= p1) events.push({ at: now, kind: 'auto', text: `Passage ${w.city} (GPS)${t.offline ? ', en attente de réseau' : ''}` });
     });
-    const steps = Math.max(1, Math.round(delta * 200));
-    let next = { ...t, progress: p1, pings: t.pings + steps, queued: t.offline ? t.queued + steps : 0, lastPingAt: t.offline ? t.lastPingAt : demoNow(), events };
+    let next = { ...t, progress: p1, pings: t.pings + steps, queued: t.offline ? t.queued + added : 0, queue, nearDone, lastPingAt: t.offline ? t.lastPingAt : now, events };
     const out = {};
     if (p1 >= 1) {
       next = { ...next, status: 'arrived', arrivedAt: demoNow(), events: [...events, { at: demoNow(), kind: 'arrive', text: `Arrivée à ${b.to}` }] };
@@ -411,6 +597,13 @@ const dutActions = {
     return { ...out, trips: { ...s.trips, [billId]: next } };
   }),
   newTrip: () => dutStore.set(s => ({ driverPhone: { ...s.driverPhone, billId: null } })),
+  // "Tenter une synchronisation" on the phone: only works when the network is back.
+  trySync: (billId) => {
+    const t = dutStore.get().trips[billId];
+    if (!t) return false;
+    dutStore.set(s => ({ trips: { ...s.trips, [billId]: { ...s.trips[billId], lastAttemptAt: demoNow() } } }));
+    return !t.offline;
+  },
 
   // Control agent app
   recordPassage: ({ billId, plate, result, note, checks }) => dutStore.set(s => {
@@ -432,10 +625,171 @@ const dutActions = {
 
   // Transporter account
   savePayAccount: (tid, payAccount) => dutStore.set(s => ({ transporters: s.transporters.map(t => t.id === tid ? { ...t, payAccount } : t) })),
-  updateTransporter: (tid, patch) => dutStore.set(s => ({ transporters: s.transporters.map(t => t.id === tid ? { ...t, ...patch } : t) })),
+  // Changing the e-mail address also changes the login of the platform account.
+  updateTransporter: (tid, patch) => dutStore.set(s => {
+    const old = sel.transporter(s, tid);
+    if (!old) return {};
+    const out = { transporters: s.transporters.map(t => t.id === tid ? { ...t, ...patch } : t) };
+    const a = sel.account(s, tid);
+    if (a && patch.email != null && patch.email !== old.email) out.accounts = { ...s.accounts, [tid]: { ...a, login: patch.email.trim() } };
+    return out;
+  }),
   addTransporter: (t) => dutStore.set(s => ({ transporters: [...s.transporters, t] })),
-  addVehicle: (v) => dutStore.set(s => ({ vehicles: [...s.vehicles, v] })),
-  updateVehicle: (plate, patch) => dutStore.set(s => ({ vehicles: s.vehicles.map(v => v.plate === plate ? { ...v, ...patch } : v) })),
+  // Vehicles. The main driver comes from the drivers registry (driverId);
+  // a new name creates the driver in the registry.
+  addVehicle: (v) => dutStore.set(s => {
+    let drivers = s.drivers || [];
+    let veh = { ...v };
+    if (!veh.driverId && veh.driver) {
+      let d = drivers.find(x => x.transporterId === veh.transporterId && x.name.toLowerCase() === veh.driver.trim().toLowerCase());
+      if (!d) { d = { id: uid('CND').toUpperCase(), transporterId: veh.transporterId, name: veh.driver.trim(), phone: veh.driverPhone || '', license: '', licenseCat: 'C', status: 'active' }; drivers = [...drivers, d]; }
+      veh = { ...veh, driverId: d.id, driver: d.name, driverPhone: d.phone || veh.driverPhone };
+    }
+    return { vehicles: [...s.vehicles, veh], drivers };
+  }),
+  updateVehicle: (plate, patch) => dutStore.set(s => {
+    const v = sel.vehicle(s, plate);
+    if (!v) return {};
+    let drivers = s.drivers || [];
+    let next = { ...v, ...patch };
+    if (patch.driverId) {
+      const d = drivers.find(x => x.id === patch.driverId);
+      if (d) next = { ...next, driver: d.name, driverPhone: d.phone };
+    } else if (patch.driver != null && patch.driver !== v.driver) {
+      let d = drivers.find(x => x.transporterId === next.transporterId && x.name.toLowerCase() === patch.driver.trim().toLowerCase());
+      if (!d) { d = { id: uid('CND').toUpperCase(), transporterId: next.transporterId, name: patch.driver.trim(), phone: patch.driverPhone || '', license: '', licenseCat: 'C', status: 'active' }; drivers = [...drivers, d]; }
+      next = { ...next, driverId: d.id, driver: d.name, driverPhone: patch.driverPhone || d.phone };
+    }
+    const newPlate = (next.plate || plate).toUpperCase().trim();
+    next.plate = newPlate;
+    const out = { vehicles: s.vehicles.map(x => x.plate === plate ? next : x), drivers };
+    // Registration corrected by the DNTT: the DUTs and passages follow.
+    if (newPlate !== plate) {
+      out.bills = s.bills.map(b => b.vehicle === plate ? { ...b, vehicle: newPlate } : b);
+      out.passages = s.passages.map(p => p.plate === plate ? { ...p, plate: newPlate } : p);
+      out.audit = [...s.audit, ...s.bills.filter(b => b.vehicle === plate).map(b => ({ billId: b.id, at: demoNow(), who: 'F. Camara', what: `Immatriculation corrigée : ${plate} devient ${newPlate}` }))];
+    }
+    return out;
+  }),
+  // Drivers registry (per transporter). A change is reflected on the vehicles.
+  addDriver: (d) => {
+    const id = uid('CND').toUpperCase();
+    dutStore.set(s => ({ drivers: [...(s.drivers || []), { status: 'active', licenseCat: 'C', license: '', ...d, id }] }));
+    return id;
+  },
+  updateDriver: (id, patch) => dutStore.set(s => {
+    const d = sel.driver(s, id);
+    if (!d) return {};
+    const next = { ...d, ...patch };
+    return {
+      drivers: s.drivers.map(x => x.id === id ? next : x),
+      vehicles: s.vehicles.map(v => v.driverId === id ? { ...v, driver: next.name, driverPhone: next.phone } : v),
+    };
+  }),
+
+  // ─── Platform accounts (created by the DNTT only) ───────────────
+  // send: false keeps the account in the "created" state (identifiers not sent yet).
+  createAccount: (tid, { channel = 'sms', send = true } = {}) => {
+    let msg = null;
+    dutStore.set(s => {
+      const tr = sel.transporter(s, tid);
+      if (!tr) return {};
+      const now = demoNow();
+      const account = { login: (tr.email || '').trim(), status: send ? 'pending' : 'created', channel, createdAt: now, createdBy: s.officer.name, sentAt: send ? now : null,
+        activatedAt: null, lastLoginAt: null, password: null, demoPassword: null, tempPassword: genTempPassword(), mustChange: true };
+      const out = { accounts: { ...(s.accounts || {}), [tid]: account } };
+      if (send) { msg = credentialMessage(tr, account, 'create', now); out.messages = [msg, ...(s.messages || [])]; }
+      return out;
+    });
+    return msg;
+  },
+  // Send (or send again) the identifiers: always a new temporary password.
+  sendCredentials: (tid, channel) => {
+    let msg = null;
+    dutStore.set(s => {
+      const tr = sel.transporter(s, tid);
+      const a = sel.account(s, tid);
+      if (!tr || !a || a.status === 'blocked') return {};
+      const now = demoNow();
+      const account = { ...a, login: a.login || tr.email, channel: channel || a.channel, tempPassword: genTempPassword(), mustChange: true, sentAt: now,
+        status: a.status === 'active' ? 'active' : 'pending' };
+      msg = credentialMessage(tr, account, a.sentAt ? 'resend' : 'create', now);
+      return { accounts: { ...s.accounts, [tid]: account }, messages: [msg, ...(s.messages || [])] };
+    });
+    return msg;
+  },
+  setAccountBlocked: (tid, blocked) => dutStore.set(s => {
+    const a = sel.account(s, tid);
+    if (!a) return {};
+    const status = blocked ? 'blocked' : (a.activatedAt ? 'active' : a.sentAt ? 'pending' : 'created');
+    const sessions = { ...(s.sessions || {}) };
+    if (blocked) Object.keys(sessions).forEach(k => { if (sessions[k] === tid) sessions[k] = null; });
+    return {
+      accounts: { ...s.accounts, [tid]: { ...a, status, blockedAt: blocked ? demoNow() : null } },
+      sessions,
+      notifications: notify(s, tid, blocked ? 'Votre accès à la plateforme a été suspendu par la DNTT.' : 'Votre accès à la plateforme a été rétabli par la DNTT.', { kind: 'warn' }),
+    };
+  }),
+  // Sign in to a transporter space ('company' or 'individual').
+  login: (space, login, password) => {
+    const s = dutStore.get();
+    const found = sel.accountByLogin(s, login);
+    const generic = { ok: false, error: 'auth_errBad' };
+    if (!found) return generic;
+    const { tid, account: a } = found;
+    const tr = sel.transporter(s, tid);
+    if (a.status === 'blocked') return { ok: false, error: 'auth_errBlocked' };
+    if (a.status === 'created') return { ok: false, error: 'auth_errNotSent' };
+    const okTemp = a.mustChange && a.tempPassword && password === a.tempPassword;
+    const okPwd = a.password && hashPwd(password) === a.password;
+    if (!okTemp && !okPwd) return generic;
+    const want = space === 'individual' ? 'individual' : 'company';
+    if (tr.kind !== want) return { ok: false, error: tr.kind === 'individual' ? 'auth_errUseIndividual' : 'auth_errUseCompany' };
+    dutStore.set(st => ({
+      sessions: { ...(st.sessions || {}), [space]: tid },
+      accounts: { ...st.accounts, [tid]: { ...st.accounts[tid], lastLoginAt: demoNow(), mustChange: okTemp ? true : (okPwd ? false : st.accounts[tid].mustChange) } },
+    }));
+    return { ok: true, tid, mustChange: !!okTemp };
+  },
+  logout: (space) => dutStore.set(s => ({ sessions: { ...(s.sessions || {}), [space]: null } })),
+  // First sign-in (or after a temporary password): own password + contact details.
+  completeFirstLogin: (tid, { password, email, phone }) => dutStore.set(s => {
+    const a = sel.account(s, tid); const tr = sel.transporter(s, tid);
+    if (!a || !tr) return {};
+    const now = demoNow();
+    const first = !a.activatedAt;
+    return {
+      accounts: { ...s.accounts, [tid]: { ...a, login: email.trim(), password: hashPwd(password), demoPassword: null, tempPassword: null, mustChange: false, status: 'active', activatedAt: a.activatedAt || now, passwordChangedAt: now } },
+      transporters: s.transporters.map(t => t.id === tid ? { ...t, email: email.trim(), phone: phone.trim() } : t),
+      notifications: [{ id: uid('N'), to: 'officer', at: now, text: first ? `${tr.short} a activé son compte (première connexion)` : `${tr.short} a défini un nouveau mot de passe`, read: false, kind: 'track' }, ...s.notifications],
+    };
+  }),
+  changePassword: (tid, current, next) => {
+    const a = sel.account(dutStore.get(), tid);
+    if (!a || hashPwd(current) !== a.password) return false;
+    dutStore.set(s => ({ accounts: { ...s.accounts, [tid]: { ...s.accounts[tid], password: hashPwd(next), demoPassword: null, passwordChangedAt: demoNow() } } }));
+    return true;
+  },
+  // "Mot de passe oublié": a temporary password is sent by SMS or e-mail.
+  // Returns the simulated message, or null (unknown address, blocked or not yet sent).
+  forgotPassword: (login, channel) => {
+    const s = dutStore.get();
+    const found = sel.accountByLogin(s, login);
+    if (!found) return { ok: false, reason: 'unknown' };
+    const { tid, account: a } = found;
+    if (a.status === 'blocked') return { ok: false, reason: 'blocked' };
+    if (a.status === 'created') return { ok: false, reason: 'notSent' };
+    const tr = sel.transporter(s, tid);
+    const now = demoNow();
+    const account = { ...a, channel, tempPassword: genTempPassword(), mustChange: true, sentAt: now };
+    const msg = credentialMessage(tr, account, 'reset', now);
+    dutStore.set(st => ({ accounts: { ...st.accounts, [tid]: account }, messages: [msg, ...(st.messages || [])],
+      notifications: [{ id: uid('N'), to: 'officer', at: now, text: `${tr.short} : mot de passe réinitialisé (${channel === 'sms' ? 'SMS' : 'e-mail'})`, read: false, kind: 'track' }, ...st.notifications] }));
+    return { ok: true, msg };
+  },
+  // Prototype helper: show the sign-in screen of a space with a login filled in.
+  openLogin: (space, login) => dutStore.set(s => ({ sessions: { ...(s.sessions || {}), [space]: null }, loginPrefill: { ...(s.loginPrefill || {}), [space]: login || '' } })),
+
   updateOfficer: (patch) => dutStore.set(s => ({ officer: { ...s.officer, ...patch } })),
   markRead: (to) => dutStore.set(s => ({ notifications: s.notifications.map(n => n.to === to ? { ...n, read: true } : n) })),
 };
@@ -597,6 +951,9 @@ const TripStatus = ({ billId }) => {
   return <span style={{ background: m[0], color: m[1], border: st === 'none' && !(p && p.status === 'code') ? '1px solid #DCD3BD' : 'none', padding: '3px 8px', fontSize: 10.5, fontWeight: 600, whiteSpace: 'nowrap' }}>{m[2]}</span>;
 };
 
+// Prototype: open an artboard of the canvas in full screen ('sober/transporter', 'sober/individual', ...).
+const focusArtboard = (slot) => { try { window.dispatchEvent(new CustomEvent('dc-focus', { detail: slot })); } catch (e) {} };
+
 // CSV download (real file).
 const downloadCsv = (name, rows) => {
   const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(';')).join('\n');
@@ -610,7 +967,8 @@ const downloadCsv = (name, rows) => {
 
 Object.assign(window, {
   DNTT_HQ, CITY_COORDS, DUT_CITIES, DUT_GOODS, TARIFF, fmtEur, fmtPrice, PROVIDERS, roadKm, routeWaypoints, computeFee, toTonnes,
-  demoNow, fmtD, fmtT, fmtDT, fmtAgo, maskPhone, DAY, MIN,
+  demoNow, fmtD, fmtT, fmtDT, fmtAgo, maskPhone, DAY, MIN, fromDateInput, toDateInput, sameDay, tzLabel, dutIdFor, routePosition, fmtDms, fmtTs,
+  DEMO_PASSWORD, hashPwd, isEmail, credentialMessage, PLATFORM_URL,
   dutStore, useDut, useTick, sel, dutActions,
-  ToastHost, useToast, DutModal, NotificationBell, LangSwitch, DutSearch, DutStatus, TripStatus, downloadCsv,
+  ToastHost, useToast, DutModal, NotificationBell, LangSwitch, DutSearch, DutStatus, TripStatus, downloadCsv, focusArtboard,
 });

@@ -63,6 +63,8 @@ const CHATBOT_ACTIONS = {
 
 // Answers are computed from the shared store, so they match the screens.
 const cbState = () => dutStore.get();
+// Transporter signed in to the space (sample account by default).
+const cbMe = (space) => ((dutStore.get().sessions || {})[space]) || (space === 'individual' ? 'IND-44218' : 'TRP-04812');
 const cbDue = (tid) => sel.billsOf(cbState(), tid).filter(b => b.status === 'pending');
 const CHATBOT_RESPONSES = {
   rate: {
@@ -82,11 +84,11 @@ const CHATBOT_RESPONSES = {
     en: "**Cancel an issued STD**\n\nPossible until it is paid. Open the STD, click « Cancel », pick a reason. The transporter is notified.",
   },
   pay: {
-    fr: () => { const d = cbDue('TRP-04812'); return d.length ? `**${d.length} DUT à régler : ${fmtGNF(d.reduce((x, b) => x + b.amount, 0))}**\n\n${d.map(b => `• ${b.id} : ${b.from} vers ${b.to}, ${fmtGNF(b.amount)}${sel.isOverdue(b) ? ' (en retard)' : ''}`).join('\n')}\n\nMoyens : Orange Money, MTN MoMo, carte, virement. Ouvrez « Régler mes DUT ».` : 'Aucun DUT à régler. Tout est à jour.'; },
-    en: () => { const d = cbDue('TRP-04812'); return d.length ? `**${d.length} bills to pay: ${fmtGNF(d.reduce((x, b) => x + b.amount, 0))}**` : 'Nothing to pay.'; },
+    fr: () => { const d = cbDue(cbMe('company')); return d.length ? `**${d.length} DUT à régler : ${fmtGNF(d.reduce((x, b) => x + b.amount, 0))}**\n\n${d.map(b => `• ${b.id} : ${b.from} vers ${b.to}, ${fmtGNF(b.amount)}${sel.isOverdue(b) ? ' (en retard)' : ''}`).join('\n')}\n\nMoyens : Orange Money, MTN MoMo, carte, virement. Ouvrez « Régler mes DUT ».` : 'Aucun DUT à régler. Tout est à jour.'; },
+    en: () => { const d = cbDue(cbMe('company')); return d.length ? `**${d.length} bills to pay: ${fmtGNF(d.reduce((x, b) => x + b.amount, 0))}**` : 'Nothing to pay.'; },
   },
   fleet: {
-    fr: () => { const s = cbState(); const vs = sel.vehiclesOf(s, 'TRP-04812'); const road = sel.billsOf(s, 'TRP-04812').filter(b => s.trips[b.id] && s.trips[b.id].status === 'in_progress'); return `**Flotte Diallo & Frères : ${vs.length} véhicules**\n\n• ${vs.filter(v => v.status === 'active').length} disponibles\n• ${vs.filter(v => v.status !== 'active').length} en maintenance\n• ${road.length} en route${road.length ? ` (${road.map(b => b.vehicle).join(', ')})` : ''}`; },
+    fr: () => { const s = cbState(); const vs = sel.vehiclesOf(s, cbMe('company')); const road = sel.billsOf(s, cbMe('company')).filter(b => s.trips[b.id] && s.trips[b.id].status === 'in_progress'); return `**Flotte ${(sel.transporter(s, cbMe('company')) || {}).short || ''} : ${vs.length} véhicules**\n\n• ${vs.filter(v => v.status === 'active').length} disponibles\n• ${vs.filter(v => v.status !== 'active').length} en maintenance\n• ${road.length} en route${road.length ? ` (${road.map(b => b.vehicle).join(', ')})` : ''}`; },
     en: () => `See « Fleet » for vehicles and « Tracking » for trips on the road.`,
   },
   invoice: {
@@ -98,8 +100,8 @@ const CHATBOT_RESPONSES = {
     en: () => `**DNTT**\n\n• ${DNTT_HQ.address}\n• Toll-free: ${DNTT_HQ.greenLine}\n• ${DNTT_HQ.phone}`,
   },
   paynow: {
-    fr: () => { const d = cbDue('IND-44218'); return d.length ? `**${d[0].id} : ${d[0].from} vers ${d[0].to}**\n\n• Émis le ${fmtD(d[0].issuedAt)} par ${d[0].officer}\n• Échéance : ${fmtD(d[0].due)}\n\n**À régler : ${fmtGNF(d[0].amount)}**\n\nLe plus rapide : « Régler maintenant » puis Orange Money.` : 'Vous n’avez aucun DUT en attente.'; },
-    en: () => { const d = cbDue('IND-44218'); return d.length ? `**${d[0].id}: ${fmtGNF(d[0].amount)} to pay**` : 'Nothing pending.'; },
+    fr: () => { const d = cbDue(cbMe('individual')); return d.length ? `**${d[0].id} : ${d[0].from} vers ${d[0].to}**\n\n• Émis le ${fmtD(d[0].issuedAt)} par ${d[0].officer}\n• Échéance : ${fmtD(d[0].due)}\n\n**À régler : ${fmtGNF(d[0].amount)}**\n\nLe plus rapide : « Régler maintenant » puis Orange Money.` : 'Vous n’avez aucun DUT en attente.'; },
+    en: () => { const d = cbDue(cbMe('individual')); return d.length ? `**${d[0].id}: ${fmtGNF(d[0].amount)} to pay**` : 'Nothing pending.'; },
   },
   next: {
     fr: () => `**Prix du DUT : ${fmtEur(TARIFF.priceEur)}**\n\nC’est un prix fixe : il ne dépend ni du trajet ni de la marchandise. Montant payé : ${fmtGNF(TARIFF.priceGnf)}.`,

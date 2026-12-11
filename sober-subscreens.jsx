@@ -55,12 +55,11 @@ const OfficerTransporters = ({ lang, go }) => {
   const [q, setQ] = React.useState('');
   const [kind, setKind] = React.useState('all');
   const [add, setAdd] = React.useState(false);
-  const [nt, setNt] = React.useState({ kind: 'company', short: '', contact: '', doc: '', phone: '+224 6', city: 'Conakry', address: '' });
   const list = s.transporters.filter(t => (kind === 'all' || t.kind === kind) && (t.short + t.id + t.city).toLowerCase().includes(q.toLowerCase()));
   return (
     <div>
       <PageHead kicker="Référentiel, transporteurs agréés" title="Transporteurs">
-        <button style={ghostBtn()} onClick={() => { downloadCsv('transporteurs.csv', [['ID', 'Nom', 'Type', 'Pièce', 'Ville', 'Téléphone'], ...s.transporters.map(t => [t.id, t.short, t.kind, t.doc, t.city, t.phone])]); toast('Export téléchargé'); }}><Icon name="download" size={13}/> Exporter</button>
+        <button style={ghostBtn()} onClick={() => { downloadCsv('transporteurs.csv', [['ID', 'Nom', 'Type', 'Pièce', 'Ville', 'Téléphone', 'E-mail', 'Compte'], ...s.transporters.map(x => [x.id, x.short, x.kind, x.doc, x.city, x.phone, x.email, (sel.account(s, x.id) || {}).status || 'aucun'])]); toast('Export téléchargé'); }}><Icon name="download" size={13}/> Exporter</button>
         <button style={primaryBtn()} onClick={() => setAdd(true)}><Icon name="plus" size={14}/> Nouveau transporteur</button>
       </PageHead>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
@@ -86,6 +85,7 @@ const OfficerTransporters = ({ lang, go }) => {
                 <div style={{ ...monoStyle, fontSize: 11 }}>{tr.doc}</div>
                 <div>{tr.city}, {sel.vehiclesOf(s, tr.id).length} véhicule(s)</div>
                 <div>{tr.payAccount ? `${PROVIDERS[tr.payAccount.provider].label}${tr.payAccount.mandate ? ', prélèvement autorisé' : ''}` : 'Pas de compte de paiement'}</div>
+                <div style={{ marginTop: 4 }}><AccountStatus account={sel.account(s, tr.id)} lang={lang}/></div>
               </div>
               <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid #E5DDC9', display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
                 <span style={{ color: '#9A9281' }}>{bills.length} DUT</span>
@@ -95,14 +95,7 @@ const OfficerTransporters = ({ lang, go }) => {
           );
         })}
       </div>
-      {add && (
-        <DutModal title="Nouveau transporteur" onClose={() => setAdd(false)} footer={<><button style={ghostBtn()} onClick={() => setAdd(false)}>Annuler</button><button style={primaryBtn()} disabled={!nt.short || !nt.doc} onClick={() => { const id = (nt.kind === 'company' ? 'TRP-' : 'IND-') + Math.floor(10000 + Math.random() * 89999); dutActions.addTransporter({ ...nt, id, name: nt.kind === 'company' ? nt.short.toUpperCase() : nt.short, contact: nt.contact || nt.short, address: nt.address || nt.city, nif: '', email: '', since: 2026, payAccount: null }); toast(`${nt.short} enregistré (${id})`); setAdd(false); go('transporter', id); }}>Enregistrer</button></>}>
-          <Field label="Type"><Select value={nt.kind} onChange={v => setNt(x => ({ ...x, kind: v }))} options={[{ value: 'company', label: 'Personne morale' }, { value: 'individual', label: 'Personne physique' }]}/></Field>
-          <FieldRow><Field label={nt.kind === 'company' ? 'Raison sociale' : 'Nom et prénoms'}><Input value={nt.short} onChange={v => setNt(x => ({ ...x, short: v }))}/></Field><Field label={nt.kind === 'company' ? 'RCCM' : 'N° CNI'}><Input value={nt.doc} onChange={v => setNt(x => ({ ...x, doc: v }))}/></Field></FieldRow>
-          <FieldRow><Field label="Représentant"><Input value={nt.contact} onChange={v => setNt(x => ({ ...x, contact: v }))}/></Field><Field label="Téléphone"><Input value={nt.phone} onChange={v => setNt(x => ({ ...x, phone: v }))}/></Field></FieldRow>
-          <FieldRow><Field label="Ville"><Select value={nt.city} onChange={v => setNt(x => ({ ...x, city: v }))} options={DUT_CITIES}/></Field><Field label="Adresse"><Input value={nt.address} onChange={v => setNt(x => ({ ...x, address: v }))}/></Field></FieldRow>
-        </DutModal>
-      )}
+      {add && <RegisterTransporterModal lang={lang} kind={kind === 'individual' ? 'individual' : 'company'} go={go} onClose={() => setAdd(false)}/>}
     </div>
   );
 };
@@ -110,6 +103,8 @@ const OfficerTransporters = ({ lang, go }) => {
 const OfficerTransporterDetail = ({ lang, id, go }) => {
   const s = useDut();
   const [addVeh, setAddVeh] = React.useState(false);
+  const [edit, setEdit] = React.useState(false);
+  const [veh, setVeh] = React.useState(null);
   const tr = sel.transporter(s, id);
   if (!tr) return null;
   const bills = [...sel.billsOf(s, id)].sort((a, b) => b.issuedAt - a.issuedAt);
@@ -119,19 +114,24 @@ const OfficerTransporterDetail = ({ lang, id, go }) => {
     <div>
       <PageHead kicker={`${tr.kind === 'company' ? 'Personne morale' : 'Personne physique'}, ${tr.id}`} title={tr.short}>
         <button style={ghostBtn()} onClick={() => go('transporters')}>← Transporteurs</button>
+        <button style={ghostBtn()} onClick={() => setEdit(true)}><Icon name="edit" size={13}/> {t('ed_edit', lang)}</button>
         <button style={primaryBtn()} onClick={() => go('issue', null, { transporterId: id })}><Icon name="plus" size={14}/> Émettre un DUT</button>
       </PageHead>
       <div className="sober-grid-2" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 22, marginBottom: 22 }}>
         <section style={paperCard(true)}>
-          <header style={cardHeader()}><h2 style={cardTitle()}>Identification</h2></header>
+          <header style={cardHeader()}><h2 style={cardTitle()}>Identification</h2><button style={{ ...ghostBtn(), padding: '4px 10px', fontSize: 11 }} onClick={() => setEdit(true)}><Icon name="edit" size={12}/> {t('ed_edit', lang)}</button></header>
           <SummaryRow label={tr.kind === 'company' ? 'Raison sociale' : 'Nom'} value={tr.name}/>
           <SummaryRow label={tr.kind === 'company' ? 'RCCM' : 'Pièce'} value={tr.doc} mono/>
+          {tr.nif && <SummaryRow label="NIF" value={tr.nif} mono/>}
           <SummaryRow label="Représentant" value={tr.contact}/>
           <SummaryRow label="Téléphone" value={tr.phone}/>
-          <SummaryRow label="Adresse" value={tr.address}/>
+          <SummaryRow label={t('ed_email', lang)} value={tr.email || '-'}/>
+          <SummaryRow label="Adresse" value={`${tr.address}${tr.city && !String(tr.address).includes(tr.city) ? `, ${tr.city}` : ''}`}/>
+          <SummaryRow label={t('ed_cardValid', lang)} value={tr.cardValidUntil ? fmtD(tr.cardValidUntil) : '-'}/>
         </section>
+        <AccountCard tid={tr.id} lang={lang}/>
         <section style={paperCard(true)}>
-          <header style={cardHeader()}><h2 style={cardTitle()}>Paiement</h2></header>
+          <header style={cardHeader()}><h2 style={cardTitle()}>Paiement</h2><button style={{ ...ghostBtn(), padding: '4px 10px', fontSize: 11 }} onClick={() => setEdit(true)}><Icon name="edit" size={12}/> {t('ed_edit', lang)}</button></header>
           {acc ? (
             <>
               <SummaryRow label="Compte enregistré" value={`${PROVIDERS[acc.provider].label} ${maskPhone(acc.number)}`}/>
@@ -139,18 +139,21 @@ const OfficerTransporterDetail = ({ lang, id, go }) => {
               <SummaryRow label="Prélèvement par la DNTT" value={acc.mandate ? 'Autorisé' : 'Non autorisé'}/>
               <SummaryRow label="Paiement automatique" value={acc.mandate && acc.autoPay ? 'Activé à chaque émission' : 'Désactivé'}/>
             </>
-          ) : <p style={{ fontSize: 12.5, color: '#6B6557', margin: 0 }}>Le transporteur n’a pas encore enregistré de moyen de paiement. Vous pouvez encaisser en espèces ou envoyer une demande de paiement mobile money.</p>}
+          ) : <p style={{ fontSize: 12.5, color: '#6B6557', margin: 0 }}>{t('ed_noPayAccount', lang)}</p>}
           <div style={{ marginTop: 10, fontSize: 12 }}>{bills.filter(b => b.status === 'pending').length} DUT à régler, {fmtGNF(bills.filter(b => b.status === 'pending').reduce((x, b) => x + b.amount, 0))}</div>
         </section>
       </div>
       <section style={{ ...paperCard(), marginBottom: 22 }}>
         <header style={cardHeader()}><h2 style={cardTitle()}>Véhicules ({vehicles.length})</h2><button style={ghostBtn()} onClick={() => setAddVeh(true)}><Icon name="plus" size={13}/> Ajouter</button></header>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
-          {vehicles.map(v => <div key={v.plate} style={{ padding: 10, border: '1px solid #E5DDC9', fontSize: 12 }}><b style={monoStyle}>{v.plate}</b><div style={{ color: '#6B6557' }}>{v.type}, {v.brand}, {v.driver}</div></div>)}
+          {vehicles.map(v => <button key={v.plate} onClick={() => setVeh(v.plate)} style={{ textAlign: 'left', padding: 10, border: '1px solid #E5DDC9', fontSize: 12, background: '#fff', cursor: 'pointer', fontFamily: 'inherit', color: '#161413' }}><span style={{ display: 'flex', justifyContent: 'space-between' }}><b style={monoStyle}>{v.plate}</b><Icon name="edit" size={13} style={{ color: '#9A9281' }}/></span><span style={{ display: 'block', color: '#6B6557' }}>{v.type}, {v.brand}, {v.driver}</span>{v.status !== 'active' && <span style={{ display: 'block', color: '#8A1B1B', fontSize: 11 }}>{t('veh_maintenance', lang)}</span>}</button>)}
         </div>
+        <DriversSection transporterId={id} lang={lang}/>
       </section>
       <section style={paperCard()}><header style={cardHeader()}><h2 style={cardTitle()}>DUT ({bills.length})</h2></header><BillsTable bills={bills} onOpen={(b) => go('bill', b.id)} lang={lang}/></section>
       {addVeh && <AddVehicleModal transporterId={id} onClose={() => setAddVeh(false)}/>}
+      {edit && <EditTransporterModal tid={id} onClose={() => setEdit(false)} lang={lang} role="officer"/>}
+      {veh && <VehicleModal plate={veh} onClose={() => setVeh(null)} lang={lang} role="officer" go={go}/>}
     </div>
   );
 };
@@ -160,6 +163,7 @@ const OfficerVehicles = ({ lang, go }) => {
   const s = useDut();
   const [q, setQ] = React.useState('');
   const [add, setAdd] = React.useState(false);
+  const [open, setOpen] = React.useState(null);
   const list = s.vehicles.filter(v => (v.plate + v.brand + v.driver).toLowerCase().includes(q.toLowerCase()));
   return (
     <div>
@@ -168,19 +172,20 @@ const OfficerVehicles = ({ lang, go }) => {
       <section style={paperCard()}>
         <div style={{ overflowX: 'auto' }}>
           <table className="sober-stack" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-            <thead><tr style={{ color: '#9A9281', fontSize: 10.5, letterSpacing: '.14em', textTransform: 'uppercase' }}>{['Plaque', 'Transporteur', 'Type', 'Marque', 'Conducteur', 'Dernier DUT'].map(h => <th key={h} style={{ textAlign: 'left', padding: '10px 8px', borderBottom: '1px solid #E5DDC9', fontWeight: 500 }}>{h}</th>)}</tr></thead>
+            <thead><tr style={{ color: '#9A9281', fontSize: 10.5, letterSpacing: '.14em', textTransform: 'uppercase' }}>{['Plaque', 'Transporteur', 'Type', 'Marque', 'Conducteur', 'Dernier DUT', ''].map(h => <th key={h} style={{ textAlign: 'left', padding: '10px 8px', borderBottom: '1px solid #E5DDC9', fontWeight: 500 }}>{h}</th>)}</tr></thead>
             <tbody>
               {list.map((v, i) => {
                 const tr = sel.transporter(s, v.transporterId) || {};
                 const last = s.bills.filter(b => b.vehicle === v.plate).sort((a, b) => b.issuedAt - a.issuedAt)[0];
                 return (
                   <tr key={v.plate} style={{ background: i % 2 ? '#FBF8F2' : 'transparent' }}>
-                    <td data-label="Plaque" style={{ ...td(), ...monoStyle, fontWeight: 600 }}>{v.plate}</td>
+                    <td data-label="Plaque" style={{ ...td(), ...monoStyle, fontWeight: 600 }}><button onClick={() => setOpen(v.plate)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', ...monoStyle, fontWeight: 600, fontSize: 'inherit', textDecoration: 'underline' }}>{v.plate}</button>{v.status !== 'active' && <span style={{ display: 'block', fontFamily: 'Inter, sans-serif', fontWeight: 400, fontSize: 10.5, color: '#8A1B1B' }}>{t('veh_maintenance', lang)}</span>}</td>
                     <td data-label="Transporteur" style={td()}><button onClick={() => go('transporter', tr.id)} style={{ background: 'none', border: 'none', padding: 0, textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' }}>{tr.short}</button></td>
                     <td data-label="Type" style={td()}>{v.type}</td>
                     <td data-label="Marque" style={td()}>{v.brand} {v.year}</td>
                     <td data-label="Conducteur" style={td()}>{v.driver}</td>
                     <td data-label="Dernier DUT" style={td()}>{last ? <button onClick={() => go('bill', last.id)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', ...monoStyle, fontSize: 11.5, textDecoration: 'underline' }}>{last.id}</button> : '-'}</td>
+                    <td data-label="" style={td()}><button style={{ ...ghostBtn(), padding: '4px 10px', fontSize: 11 }} onClick={() => setOpen(v.plate)}><Icon name="eye" size={12}/> {t('ed_view', lang)}</button></td>
                   </tr>
                 );
               })}
@@ -189,6 +194,7 @@ const OfficerVehicles = ({ lang, go }) => {
         </div>
       </section>
       {add && <AddVehicleModal transporters={s.transporters} onClose={() => setAdd(false)}/>}
+      {open && <VehicleModal plate={open} onClose={() => setOpen(null)} lang={lang} role="officer" go={go}/>}
     </div>
   );
 };
@@ -341,15 +347,16 @@ const OfficerSettings = () => {
 };
 
 // ─── Transporter (company or individual): fleet ────────────────────
-const TransporterFleet = ({ transporterId, go }) => {
+const TransporterFleet = ({ transporterId, go, lang = 'fr' }) => {
   const s = useDut();
   const toast = useToast();
   const [add, setAdd] = React.useState(false);
+  const [open, setOpen] = React.useState(null);
   const tr = sel.transporter(s, transporterId);
   const vehicles = sel.vehiclesOf(s, transporterId);
   return (
     <div>
-      <PageHead kicker={`${tr.short}, ${vehicles.length} véhicule(s)`} title="Ma flotte"><button style={primaryBtn()} onClick={() => setAdd(true)}><Icon name="plus" size={14}/> Ajouter un véhicule</button></PageHead>
+      <PageHead kicker={`${tr.short}, ${vehicles.length} véhicule(s)`} title={tr.kind === 'individual' ? t('veh_myVehicle', lang) : 'Ma flotte'}><button style={primaryBtn()} onClick={() => setAdd(true)}><Icon name="plus" size={14}/> Ajouter un véhicule</button></PageHead>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 14 }}>
         {vehicles.map(v => {
           const active = s.bills.find(b => b.vehicle === v.plate && s.trips[b.id] && s.trips[b.id].status === 'in_progress');
@@ -358,6 +365,7 @@ const TransporterFleet = ({ transporterId, go }) => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <div style={{ width: 44, height: 28, border: '1.5px solid #161413', background: '#FCD116', display: 'flex', alignItems: 'center', justifyContent: 'center', ...monoStyle, fontSize: 10, fontWeight: 700 }}>RG</div>
                 <div style={{ flex: 1 }}><div style={{ ...monoStyle, fontWeight: 700 }}>{v.plate}</div><div style={{ fontSize: 11.5, color: '#6B6557' }}>{v.type}, {v.brand} {v.year}</div></div>
+                <button style={{ ...ghostBtn(), padding: '4px 10px', fontSize: 11 }} onClick={() => setOpen(v.plate)}><Icon name="edit" size={12}/> {t('ed_edit', lang)}</button>
               </div>
               <div style={{ fontSize: 12, marginTop: 10, lineHeight: 1.6 }}>
                 <div>Conducteur : <b>{v.driver}</b></div>
@@ -372,7 +380,9 @@ const TransporterFleet = ({ transporterId, go }) => {
           );
         })}
       </div>
+      <DriversSection transporterId={transporterId} lang={lang}/>
       {add && <AddVehicleModal transporterId={transporterId} onClose={() => setAdd(false)}/>}
+      {open && <VehicleModal plate={open} onClose={() => setOpen(null)} lang={lang} role="transporter" startEdit/>}
     </div>
   );
 };
@@ -414,15 +424,13 @@ const TransporterTracking = ({ transporterId, initialId, lang }) => {
 };
 
 // ─── Transporter: profile, support, settings ───────────────────────
-const TransporterProfile = ({ transporterId }) => {
+const TransporterProfile = ({ transporterId, lang = 'fr' }) => {
   const s = useDut();
-  const toast = useToast();
   const tr = sel.transporter(s, transporterId);
   const [edit, setEdit] = React.useState(false);
-  const [f, setF] = React.useState(tr);
   return (
     <div>
-      <PageHead kicker={`Compte transporteur, ${tr.id}`} title={tr.kind === 'company' ? 'Profil de ma société' : 'Mon profil'}><button style={ghostBtn()} onClick={() => { setF(tr); setEdit(true); }}>Modifier</button></PageHead>
+      <PageHead kicker={`Compte transporteur, ${tr.id}`} title={tr.kind === 'company' ? 'Profil de ma société' : 'Mon profil'}><button style={ghostBtn()} onClick={() => setEdit(true)}><Icon name="edit" size={13}/> {t('ed_edit', lang)}</button></PageHead>
       <div className="sober-grid-2" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 22, alignItems: 'start' }}>
         <section style={paperCard(true)}>
           <header style={cardHeader()}><h2 style={cardTitle()}>Identification</h2></header>
@@ -433,17 +441,15 @@ const TransporterProfile = ({ transporterId }) => {
           <SummaryRow label="Adresse" value={tr.address}/>
           <SummaryRow label="Téléphone" value={tr.phone}/>
           <SummaryRow label="Email" value={tr.email || '-'}/>
-          <SummaryRow label="Carte transporteur" value="Valide jusqu’au 07/06/2026"/>
+          <SummaryRow label="Carte transporteur" value={tr.cardValidUntil ? `Valide jusqu’au ${fmtD(tr.cardValidUntil)}` : '-'}/>
+          <div style={{ fontSize: 11.5, color: '#6B6557', marginTop: 8 }}>{t('ed_selfEditNote', lang)}</div>
         </section>
-        <PayAccountCard transporterId={transporterId}/>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+          <PayAccountCard transporterId={transporterId}/>
+          <LoginInfoCard transporterId={transporterId} lang={lang}/>
+        </div>
       </div>
-      {edit && (
-        <DutModal title="Modifier le profil" onClose={() => setEdit(false)} footer={<><button style={ghostBtn()} onClick={() => setEdit(false)}>Annuler</button><button style={primaryBtn()} onClick={() => { dutActions.updateTransporter(transporterId, { contact: f.contact, address: f.address, phone: f.phone, email: f.email }); setEdit(false); toast('Profil mis à jour'); }}>Enregistrer</button></>}>
-          <Field label="Représentant"><Input value={f.contact} onChange={v => setF(x => ({ ...x, contact: v }))}/></Field>
-          <Field label="Adresse"><Input value={f.address} onChange={v => setF(x => ({ ...x, address: v }))}/></Field>
-          <FieldRow><Field label="Téléphone"><Input value={f.phone} onChange={v => setF(x => ({ ...x, phone: v }))}/></Field><Field label="Email"><Input value={f.email} onChange={v => setF(x => ({ ...x, email: v }))}/></Field></FieldRow>
-        </DutModal>
-      )}
+      {edit && <EditTransporterModal tid={transporterId} onClose={() => setEdit(false)} lang={lang} role="transporter"/>}
     </div>
   );
 };

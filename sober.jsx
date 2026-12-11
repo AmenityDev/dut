@@ -4,17 +4,27 @@
 
 const COMPANY_ID = 'TRP-04812';
 
-const SoberTransporterApp = ({ lang: lang0 = 'fr', density = 'comfortable', transporterId = COMPANY_ID, initialScreen = 'dashboard' }) => {
+// The space opens on the sign-in screen unless a transporter is signed in
+// (sessions.company in the store). transporterId forces a transporter (no sign-in).
+const SoberTransporterApp = ({ lang: lang0 = 'fr', density = 'comfortable', transporterId: forcedId, initialScreen = 'dashboard' }) => {
   const [lang, setLang] = React.useState(lang0);
   React.useEffect(() => setLang(lang0), [lang0]);
   const [nav, setNav] = React.useState({ screen: initialScreen, id: null, ids: null });
   const go = (screen, id = null, ids = null) => setNav({ screen, id, ids });
   const s = useDut();
+  const sessionId = (s.sessions || {}).company;
+  React.useEffect(() => { setNav({ screen: initialScreen, id: null, ids: null }); }, [sessionId]);
+  if (!forcedId) return <ToastHost><TransporterGate space="company" lang={lang} setLang={setLang}>{(tid) => <SoberTransporterSpace transporterId={tid} lang={lang} setLang={setLang} nav={nav} go={go} density={density}/>}</TransporterGate></ToastHost>;
+  return <ToastHost><SoberTransporterSpace transporterId={forcedId} lang={lang} setLang={setLang} nav={nav} go={go} density={density}/></ToastHost>;
+};
+
+const SoberTransporterSpace = ({ transporterId, lang, setLang, nav, go, density }) => {
+  const s = useDut();
   const pad = density === 'compact' ? 14 : 22;
   const due = sel.billsOf(s, transporterId).filter(b => b.status === 'pending');
   const screen = nav.screen;
   return (
-    <ToastHost>
+    <>
       <div className="sober-root" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: '#F7F3EB', color: '#161413', fontFamily: 'Inter, system-ui, sans-serif', fontSize: 13.5, lineHeight: 1.5, overflow: 'hidden', position: 'relative' }}>
         <FlagBar height={3}/>
         <SoberTopBar lang={lang} setLang={setLang} transporterId={transporterId} go={go}/>
@@ -26,9 +36,9 @@ const SoberTransporterApp = ({ lang: lang0 = 'fr', density = 'comfortable', tran
             {screen === 'pay' && <TransporterPay lang={lang} go={go} transporterId={transporterId} ids={nav.ids}/>}
             {screen === 'dut' && <TransporterDut lang={lang} go={go} transporterId={transporterId} billId={nav.id}/>}
             {screen === 'history' && <TransporterHistory lang={lang} go={go} transporterId={transporterId}/>}
-            {screen === 'fleet' && <TransporterFleet transporterId={transporterId} go={go}/>}
+            {screen === 'fleet' && <TransporterFleet transporterId={transporterId} go={go} lang={lang}/>}
             {screen === 'tracking' && <TransporterTracking key={nav.id || 'x'} transporterId={transporterId} initialId={nav.id} lang={lang}/>}
-            {screen === 'profile' && <TransporterProfile transporterId={transporterId}/>}
+            {screen === 'profile' && <TransporterProfile transporterId={transporterId} lang={lang}/>}
             {screen === 'support' && <TransporterSupport/>}
             {screen === 'settings' && <TransporterSettings transporterId={transporterId}/>}
           </main>
@@ -42,7 +52,7 @@ const SoberTransporterApp = ({ lang: lang0 = 'fr', density = 'comfortable', tran
         </div>
         <ChatbotBadge role="company" lang={lang}/>
       </div>
-    </ToastHost>
+    </>
   );
 };
 
@@ -57,6 +67,7 @@ const SoberTopBar = ({ lang, setLang, transporterId, go }) => {
       <DutSearch scope={transporterId} width={250} placeholder="Rechercher un DUT, une plaque…" onPick={(r) => go('dut', r.id)}/>
       <div className="sober-topbar-user-text"><LangSwitch lang={lang} setLang={setLang}/></div>
       <NotificationBell to={transporterId} onOpen={(n) => n.billId ? (n.kind === 'track' ? go('tracking', n.billId) : go('dut', n.billId)) : go('profile')}/>
+      <LogoutButton space="company" lang={lang}/>
       <button onClick={() => go('profile')} className="sober-topbar-user-text" style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 14, borderLeft: '1px solid #DCD3BD', background: 'none', borderTop: 'none', borderRight: 'none', borderBottom: 'none', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', color: 'inherit' }}>
         <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#161413', color: '#FCD116', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: 12 }}>{tr.contact.split(' ').map(x => x[0]).slice(0, 2).join('')}</div>
         <div style={{ lineHeight: 1.2 }}>
@@ -87,7 +98,7 @@ const SoberTransporterSidebar = ({ lang, screen, go, due, transporterId }) => {
       <div style={{ flex: 1 }}/>
       <div className="sober-navfooter" style={{ margin: '10px 14px', padding: 12, background: '#161413', color: '#F7F3EB' }}>
         <div style={{ fontSize: 10, letterSpacing: '.18em', color: '#FCD116' }}>RAPPEL</div>
-        <div style={{ fontFamily: '"Crimson Pro", serif', fontSize: 14, marginTop: 4, lineHeight: 1.3 }}>Carte transporteur : expire le 07/06/2026</div>
+        <div style={{ fontFamily: '"Crimson Pro", serif', fontSize: 14, marginTop: 4, lineHeight: 1.3 }}>Carte transporteur : {(sel.transporter(s, transporterId) || {}).cardValidUntil ? `expire le ${fmtD(sel.transporter(s, transporterId).cardValidUntil)}` : 'à faire délivrer par la DNTT'}</div>
         <button onClick={() => toast('Demande de renouvellement envoyée à la DNTT')} style={{ marginTop: 8, fontSize: 11, background: 'transparent', border: '1px solid #6B6557', color: '#F7F3EB', padding: '5px 10px', cursor: 'pointer', fontFamily: 'inherit' }}>Demander le renouvellement →</button>
       </div>
       <div className="sober-navfooter" style={{ padding: '10px 14px', fontSize: 10, color: '#9A9281', borderTop: '1px solid #E5DDC9' }}>{DNTT_HQ.name}<br/>{DNTT_HQ.address}</div>
@@ -102,7 +113,7 @@ const SoberDashboard = ({ lang, go, transporterId }) => {
   const bills = [...sel.billsOf(s, transporterId)].sort((a, b) => b.issuedAt - a.issuedAt);
   const due = bills.filter(b => b.status === 'pending');
   const overdue = due.filter(sel.isOverdue);
-  const month = bills.filter(b => new Date(b.issuedAt).getMonth() === new Date(demoNow()).getMonth());
+  const month = bills.filter(b => toDateInput(b.issuedAt).slice(0, 7) === toDateInput(demoNow()).slice(0, 7));
   const paidMonth = month.filter(b => b.status === 'paid');
   const onRoad = bills.filter(b => sel.tripState(s, b.id) === 'in_progress');
   const vehicles = sel.vehiclesOf(s, transporterId);
@@ -191,7 +202,7 @@ const TransporterPayments = ({ lang, go, transporterId }) => {
               <input type="checkbox" checked={on} aria-label={`Sélectionner ${b.id}`} onChange={() => setPicked(p => on ? p.filter(x => x !== b.id) : [...p, b.id])} style={{ accentColor: '#CE1126', width: 18, height: 18 }}/>
               <div style={{ flex: '1 1 220px', minWidth: 0 }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><b style={monoStyle}>{b.id}</b><DutStatus bill={b} lang={lang}/></div>
-                <div style={{ fontSize: 12.5, marginTop: 2 }}>{b.from} → {b.to}, {b.goods}, {b.vehicle}</div>
+                <div style={{ fontSize: 12.5, marginTop: 2 }}>{b.from} → {b.to}, départ le {fmtD(b.departure)}, {b.goods}, {b.vehicle}</div>
                 <div style={{ fontSize: 11.5, color: '#6B6557' }}>Émis le {fmtD(b.issuedAt)} par {b.officer}, échéance {fmtDT(b.due)}</div>
               </div>
               <div style={{ fontFamily: '"Crimson Pro", serif', fontSize: 20, fontWeight: 600 }}>{fmtGNF(b.amount)}</div>

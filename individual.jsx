@@ -4,17 +4,26 @@
 
 const INDIVIDUAL_ID = 'IND-44218';
 
-const SoberIndividualApp = ({ lang: lang0 = 'fr', density = 'comfortable', transporterId = INDIVIDUAL_ID }) => {
+// Sign-in first (sessions.individual in the store); transporterId forces one.
+const SoberIndividualApp = ({ lang: lang0 = 'fr', density = 'comfortable', transporterId: forcedId }) => {
   const [lang, setLang] = React.useState(lang0);
   React.useEffect(() => setLang(lang0), [lang0]);
   const [nav, setNav] = React.useState({ screen: 'home', id: null, ids: null });
   const go = (screen, id = null, ids = null) => setNav({ screen, id, ids });
   const s = useDut();
+  const sessionId = (s.sessions || {}).individual;
+  React.useEffect(() => { setNav({ screen: 'home', id: null, ids: null }); }, [sessionId]);
+  if (!forcedId) return <ToastHost><TransporterGate space="individual" lang={lang} setLang={setLang}>{(tid) => <SoberIndividualSpace transporterId={tid} lang={lang} setLang={setLang} nav={nav} go={go}/>}</TransporterGate></ToastHost>;
+  return <ToastHost><SoberIndividualSpace transporterId={forcedId} lang={lang} setLang={setLang} nav={nav} go={go}/></ToastHost>;
+};
+
+const SoberIndividualSpace = ({ transporterId, lang, setLang, nav, go }) => {
+  const s = useDut();
   const due = sel.billsOf(s, transporterId).filter(b => b.status === 'pending');
   const screen = nav.screen;
   const tab = screen === 'pay' || screen === 'dut' ? 'payments' : screen;
   return (
-    <ToastHost>
+    <>
       <div className="sober-root" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: '#F7F3EB', color: '#161413', fontFamily: 'Inter, system-ui, sans-serif', fontSize: 13.5, lineHeight: 1.5, overflow: 'hidden', position: 'relative' }}>
         <FlagBar height={3}/>
         <IndividualTopBar lang={lang} setLang={setLang} transporterId={transporterId} go={go}/>
@@ -28,7 +37,8 @@ const SoberIndividualApp = ({ lang: lang0 = 'fr', density = 'comfortable', trans
               {screen === 'dut' && <TransporterDut lang={lang} go={go} transporterId={transporterId} billId={nav.id}/>}
               {screen === 'history' && <TransporterHistory lang={lang} go={go} transporterId={transporterId}/>}
               {screen === 'tracking' && <TransporterTracking key={nav.id || 'x'} transporterId={transporterId} initialId={nav.id} lang={lang}/>}
-              {screen === 'profile' && <TransporterProfile transporterId={transporterId}/>}
+              {screen === 'fleet' && <TransporterFleet transporterId={transporterId} go={go} lang={lang}/>}
+              {screen === 'profile' && <TransporterProfile transporterId={transporterId} lang={lang}/>}
               {screen === 'support' && <TransporterSupport/>}
             </div>
           </main>
@@ -41,7 +51,7 @@ const SoberIndividualApp = ({ lang: lang0 = 'fr', density = 'comfortable', trans
         </div>
         <ChatbotBadge role="individual" lang={lang}/>
       </div>
-    </ToastHost>
+    </>
   );
 };
 
@@ -55,6 +65,7 @@ const IndividualTopBar = ({ lang, setLang, transporterId, go }) => {
       <DutSearch scope={transporterId} width={240} placeholder="Rechercher un DUT…" onPick={(r) => go('dut', r.id)}/>
       <div className="sober-topbar-user-text"><LangSwitch lang={lang} setLang={setLang}/></div>
       <NotificationBell to={transporterId} onOpen={(n) => n.billId && go(n.kind === 'track' ? 'tracking' : 'dut', n.billId)}/>
+      <LogoutButton space="individual" lang={lang}/>
       <button onClick={() => go('profile')} style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 14, borderLeft: '1px solid #E5DDC9', background: 'none', borderTop: 'none', borderRight: 'none', borderBottom: 'none', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', color: 'inherit' }}>
         <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#161413', color: '#FCD116', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: '"Crimson Pro", serif', fontSize: 13, fontWeight: 700 }}>{me.short.split(' ').map(x => x[0]).join('')}</div>
         <div className="sober-topbar-user-text" style={{ lineHeight: 1.2 }}>
@@ -76,11 +87,12 @@ const IndividualSidebar = ({ lang, tab, go, due, transporterId }) => {
       <NavItem accent="#CE1126" icon="coin" label="Régler mes DUT" badge={due} active={tab === 'payments'} onClick={() => go('payments')}/>
       <NavItem accent="#CE1126" icon="doc" label="Mes reçus" active={tab === 'history'} onClick={() => go('history')}/>
       <NavItem accent="#CE1126" icon="pin" label="Suivi de mon trajet" active={tab === 'tracking'} onClick={() => go('tracking')}/>
+      <NavItem accent="#CE1126" icon="truck" label={t('veh_myVehicle', lang)} active={tab === 'fleet'} onClick={() => go('fleet')}/>
       <NavHead>Compte</NavHead>
       <NavItem accent="#CE1126" icon="user" label="Profil et paiement" active={tab === 'profile'} onClick={() => go('profile')}/>
       <NavItem accent="#CE1126" icon="help" label="Assistance" active={tab === 'support'} onClick={() => go('support')}/>
       {v && (
-        <div className="sober-navfooter" style={{ margin: '20px 14px 0', padding: 12, background: '#fff', border: '1px solid #E5DDC9' }}>
+        <div className="sober-navfooter" onClick={() => go('fleet')} style={{ margin: '20px 14px 0', padding: 12, background: '#fff', border: '1px solid #E5DDC9', cursor: 'pointer' }}>
           <div style={{ fontSize: 9.5, letterSpacing: '.16em', color: '#9A9281', textTransform: 'uppercase', marginBottom: 8 }}>Mon véhicule</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{ width: 44, height: 28, border: '1.5px solid #161413', background: '#FCD116', display: 'flex', alignItems: 'center', justifyContent: 'center', ...monoStyle, fontSize: 9, fontWeight: 700, flexShrink: 0 }}>RG</div>
@@ -135,7 +147,7 @@ const IndividualHome = ({ lang, go, transporterId }) => {
         </section>
       )}
       {v && (
-        <section style={{ ...paperCard(), padding: 16, marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+        <section onClick={() => go('fleet')} style={{ ...paperCard(), padding: 16, marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', cursor: 'pointer' }}>
           <div style={{ width: 56, height: 36, border: '1.5px solid #161413', background: '#FCD116', display: 'flex', alignItems: 'center', justifyContent: 'center', ...monoStyle, fontSize: 11, fontWeight: 700 }}>RG</div>
           <div style={{ flex: 1, minWidth: 0 }}><div style={{ ...monoStyle, fontWeight: 700, fontSize: 14 }}>{v.plate}</div><div style={{ fontSize: 12, color: '#6B6557' }}>{v.brand} {v.year}, {String(v.capacity).replace('.', ',')} t</div></div>
           <div style={{ textAlign: 'right' }}><div style={{ ...eyebrow, fontSize: 10 }}>Paiement</div><div style={{ fontSize: 12, fontWeight: 600, color: me.payAccount && me.payAccount.mandate ? '#1F4F2C' : '#6B6557' }}>{me.payAccount ? `${PROVIDERS[me.payAccount.provider].label}${me.payAccount.mandate ? ', prélèvement autorisé' : ''}` : 'Non renseigné'}</div></div>

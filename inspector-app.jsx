@@ -163,7 +163,7 @@ const InspectorGoods = ({ found, onBack, onDone }) => {
     </div>}>
       <div style={{ padding: 12, borderRadius: 12, background: status[2], border: `1px solid ${status[1]}55`, marginBottom: 12 }}>
         <div style={{ fontWeight: 700, color: status[1], fontSize: 13 }}>{status[0]}</div>
-        {b ? <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.5 }}><b style={dMono}>{b.id}</b><br/>{tr ? tr.short : ''}, {b.from} → {b.to}<br/>{found.status === 'unpaid' ? `${fmtGNF(b.amount)} à régler. Le conducteur peut payer par mobile money avant de repartir.` : found.status === 'ok' ? `Payé le ${fmtD(b.payment.at)}` : `Échéance ${fmtD(b.due)}`}</div>
+        {b ? <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.5 }}><b style={dMono}>{b.id}</b><br/>{tr ? tr.short : ''}, {b.from} → {b.to}, départ le {fmtD(b.departure)}<br/>{found.status === 'unpaid' ? `${fmtGNF(b.amount)} à régler. Le conducteur peut payer par mobile money avant de repartir.` : found.status === 'ok' ? `Payé le ${fmtD(b.payment.at)}` : `Échéance ${fmtD(b.due)}`}</div>
           : <div style={{ fontSize: 12, marginTop: 4 }}>Véhicule non enregistré ou sans DUT. Immobilisation et orientation vers le guichet DNTT.</div>}
       </div>
       <div style={{ background: '#FFF', border: `1px solid ${IP.rule}`, borderRadius: 12 }}>

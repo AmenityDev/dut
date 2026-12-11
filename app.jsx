@@ -13,6 +13,10 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
 }/*EDITMODE-END*/;
 
 // Small always-visible toolbar (the Tweaks panel only exists in the design tool).
+const SPACES = [
+  ['sober/officer', 'Agent DNTT'], ['sober/transporter', 'Transporteur (entreprise)'], ['sober/individual', 'Transporteur (particulier)'],
+  ['field/driver', 'Application Conducteur'], ['field/inspector', 'Application Agent de contrôle'],
+];
 const ToolBar = ({ lang, setLang }) => {
   const [confirm, setConfirm] = React.useState(false);
   return (
@@ -20,6 +24,10 @@ const ToolBar = ({ lang, setLang }) => {
       <span style={{ padding: '0 4px', color: '#FCD116', fontWeight: 600 }}>Prototype</span>
       <select value={lang} onChange={e => setLang(e.target.value)} aria-label="Langue" style={{ background: '#2A2520', color: '#F7F3EB', border: '1px solid #3A332A', borderRadius: 4, padding: '4px 6px', fontFamily: 'inherit', fontSize: 12 }}>
         <option value="fr">Français</option><option value="sus">Soussou</option><option value="ful">Pular</option><option value="man">Maninka</option><option value="en">English</option>
+      </select>
+      <select value="" onChange={e => { if (e.target.value) focusArtboard(e.target.value); }} aria-label={t('proto_openSpace', lang)} style={{ background: '#2A2520', color: '#F7F3EB', border: '1px solid #3A332A', borderRadius: 4, padding: '4px 6px', fontFamily: 'inherit', fontSize: 12 }}>
+        <option value="">{t('proto_openSpace', lang)}</option>
+        {SPACES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
       {!confirm
         ? <button onClick={() => setConfirm(true)} style={{ background: 'transparent', color: '#F7F3EB', border: '1px solid #3A332A', borderRadius: 4, padding: '4px 8px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}>Réinitialiser les données</button>
@@ -56,7 +64,7 @@ const App = () => {
           <DCSection id="field" title="A. Applications terrain mobiles (Android et iOS)"
                      subtitle="Applications interactives : le conducteur lie son téléphone au DUT payé (code à 6 chiffres ou QR code) puis le trajet est suivi en direct ; l’agent au poste de contrôle lit la plaque, vérifie le DUT et la marchandise, et valide le passage.">
             <DCArtboard id="driver" label="Application Conducteur (jumelage et suivi)" width={412} height={892}>
-              <AndroidDevice width={412} height={892}><DriverApp/></AndroidDevice>
+              <AndroidDevice width={412} height={892}><DriverApp lang={lang}/></AndroidDevice>
             </DCArtboard>
             <DCArtboard id="inspector" label="Application Agent de contrôle" width={412} height={892}>
               <AndroidDevice width={412} height={892}><InspectorApp/></AndroidDevice>

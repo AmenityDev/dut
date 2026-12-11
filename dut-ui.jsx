@@ -76,7 +76,7 @@ const DutDocument = ({ bill, lang = 'fr' }) => {
         <div style={{ textAlign: 'right', marginTop: paid ? 34 : 0 }}>
           <div style={{ fontSize: 10.5, letterSpacing: '.18em', color: '#6B6557' }}>N° DU DOCUMENT</div>
           <div style={{ ...monoStyle, fontSize: 13, fontWeight: 700 }}>{bill.id}</div>
-          <div style={{ fontSize: 10.5, color: '#6B6557', marginTop: 2 }}>Émis le {fmtDT(bill.issuedAt)} GMT</div>
+          <div style={{ fontSize: 10.5, color: '#6B6557', marginTop: 2 }}>Émis le {fmtDT(bill.issuedAt)} {tzLabel(bill.issuedAt)}</div>
         </div>
       </div>
 
@@ -94,6 +94,7 @@ const DutDocument = ({ bill, lang = 'fr' }) => {
         <PdfRow k="Ville d’arrivée" v={bill.to}/>
         <PdfRow k="Distance estimée" v={`${bill.km} km`}/>
         <PdfRow k="Date de départ" v={fmtD(bill.departure)}/>
+        {bill.status === 'pending' && <PdfRow k="À régler avant le" v={fmtDT(bill.due)}/>}
       </PdfSection>
       <PdfSection title="III. Marchandise">
         <PdfRow k="Nature" v={bill.goods}/>
@@ -375,47 +376,97 @@ const SelfPayPanel = ({ bills, transporterId, onDone, onCancel, lang = 'fr' }) =
 };
 
 // ─── Officer: collect payment on behalf of the transporter ─────────
-const OfficerCollectPanel = ({ billId }) => {
+// Debit of the transporter's Orange Money or MTN MoMo account: direct when the
+// transporter registered the account and authorised the debit; otherwise the
+// agent records the authorisation signed at the counter (and, if wanted, saves
+// the account for the next DUTs). Also: payment request validated by the
+// transporter on his phone, or cash at the counter.
+const OfficerCollectPanel = ({ billId, lang = 'fr' }) => {
   const s = useDut();
   const toast = useToast();
   const b = sel.bill(s, billId);
   const tr = sel.transporter(s, b.transporterId);
   const acc = tr && tr.payAccount;
-  const canMandate = !!(acc && acc.mandate);
-  const [method, setMethod] = React.useState(canMandate ? 'mandate' : 'cash');
-  const [number, setNumber] = React.useState(tr ? tr.phone : '');
+  const mandateFor = (p) => !!(acc && acc.mandate && acc.provider === p);
+  const [picked, setMethod] = React.useState(null);
+  const method = picked || (acc && acc.mandate ? `debit_${acc.provider}` : 'debit_orange');
+  const debitProv = method.startsWith('debit_') ? method.slice(6) : null;
+  const [numbers, setNumbers] = React.useState({});
+  const defNumber = (p) => (acc && acc.provider === p ? acc.number : tr ? tr.phone : '');
+  const number = debitProv ? (numbers[debitProv] ?? defNumber(debitProv)) : (numbers.push ?? (acc ? acc.number : tr ? tr.phone : ''));
+  const setNumber = (v) => setNumbers(x => ({ ...x, [debitProv || 'push']: v }));
+  const [pushProv, setPushProv] = React.useState(acc ? acc.provider : 'orange');
+  const [signed, setSigned] = React.useState(false);
+  const [saveAcc, setSaveAcc] = React.useState(true);
   const [received, setReceived] = React.useState(String(b.amount));
   const [busy, setBusy] = React.useState(false);
   const [ussd, setUssd] = React.useState(false);
   if (b.status !== 'pending') return null;
+  const registered = debitProv && mandateFor(debitProv);
+  const numOk = String(number || '').replace(/\D/g, '').length >= 8;
+  const can = !busy && (method === 'cash' ? +received >= b.amount : method === 'push' ? numOk : registered || (numOk && signed));
   const run = () => {
-    if (method === 'push' && !ussd) { setUssd(true); setBusy(true); setTimeout(() => { dutActions.payBill(billId, { method: 'orange', by: 'officer', number }); setBusy(false); setUssd(false); toast(`Le transporteur a validé sur son téléphone, ${billId} est payé`); }, 3500); return; }
+    if (!can) return;
+    if (method === 'push') {
+      setUssd(true); setBusy(true);
+      setTimeout(() => { dutActions.payBill(billId, { method: pushProv, by: 'officer', number }); setBusy(false); setUssd(false); toast(t('pay_toastPush', lang)); }, 3500);
+      return;
+    }
     setBusy(true);
     setTimeout(() => {
-      dutActions.payBill(billId, method === 'cash' ? { method: 'cash', by: 'officer', received: +received } : { method: 'mandate', by: 'officer', number: acc.number });
+      if (method === 'cash') {
+        dutActions.payBill(billId, { method: 'cash', by: 'officer', received: +received });
+        toast(t('pay_toastCash', lang));
+      } else {
+        const num = registered ? acc.number : number.trim();
+        if (!registered && saveAcc) dutActions.savePayAccount(tr.id, { provider: debitProv, number: num, holder: (acc && acc.holder) || tr.short, mandate: true, autoPay: !!(acc && acc.autoPay && acc.provider === debitProv) });
+        dutActions.payBill(billId, { method: 'mandate', provider: debitProv, by: 'officer', number: num });
+        toast(`${t('pay_toastDebit', lang)} ${PROVIDERS[debitProv].label} ${maskPhone(num)}`);
+      }
       setBusy(false);
-      toast(method === 'cash' ? 'Espèces encaissées, reçu émis' : `Compte ${PROVIDERS[acc.provider].label} du transporteur débité`);
     }, 1300);
   };
-  const opt = (id, title, sub, disabled) => (
-    <label style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '11px 12px', border: '1px solid', borderColor: method === id ? '#161413' : '#DCD3BD', background: disabled ? '#F7F3EB' : method === id ? '#FBF8F2' : '#fff', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? .65 : 1 }}>
-      <input type="radio" name={`collect-${billId}`} disabled={disabled} checked={method === id} onChange={() => setMethod(id)} style={{ accentColor: '#CE1126', marginTop: 3 }}/>
+  const opt = (id, title, sub, tag) => (
+    <label style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '11px 12px', border: '1px solid', borderColor: method === id ? '#161413' : '#DCD3BD', background: method === id ? '#FBF8F2' : '#fff', cursor: 'pointer' }}>
+      <input type="radio" name={`collect-${billId}`} checked={method === id} onChange={() => setMethod(id)} style={{ accentColor: '#CE1126', marginTop: 3 }}/>
+      {tag && <span style={{ width: 40, height: 24, background: tag.color, color: tag.ink || '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 10, flexShrink: 0 }}>{tag.tag}</span>}
       <span><span style={{ display: 'block', fontWeight: 600, fontSize: 13 }}>{title}</span><span style={{ display: 'block', fontSize: 11.5, color: '#6B6557', marginTop: 1 }}>{sub}</span></span>
     </label>
   );
+  const debitSub = (p) => mandateFor(p) ? `${t('pay_registered', lang)} ${maskPhone(acc.number)}, ${t('pay_mandateActive', lang)}` : t('pay_debitSignHint', lang);
   return (
     <section style={{ ...paperCard(true), borderTop: '3px solid #FCD116' }}>
-      <header style={cardHeader()}><h2 style={cardTitle()}>Encaisser pour le transporteur</h2><span style={{ fontFamily: '"Crimson Pro", serif', fontSize: 20, fontWeight: 600 }}>{fmtGNF(b.amount)}</span></header>
+      <header style={cardHeader()}><h2 style={cardTitle()}>{t('pay_collectTitle', lang)}</h2><span style={{ fontFamily: '"Crimson Pro", serif', fontSize: 20, fontWeight: 600 }}>{fmtGNF(b.amount)}</span></header>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {opt('mandate', `Débiter le compte enregistré du transporteur`, canMandate ? `${PROVIDERS[acc.provider].label} ${maskPhone(acc.number)}, autorisation de prélèvement active` : acc ? 'Le transporteur n’a pas autorisé le prélèvement dans son espace' : 'Aucun moyen de paiement enregistré par le transporteur', !canMandate)}
-        {opt('push', 'Demande de paiement mobile money', 'Le transporteur valide avec son code secret sur son téléphone')}
-        {opt('cash', 'Espèces encaissées au guichet', 'Reçu de caisse remis au transporteur, versement au Trésor à la clôture')}
+        {opt('debit_orange', t('pay_debitOrange', lang), debitSub('orange'), PROVIDERS.orange)}
+        {opt('debit_mtn', t('pay_debitMtn', lang), debitSub('mtn'), PROVIDERS.mtn)}
+        {opt('push', t('pay_push', lang), t('pay_pushSub', lang))}
+        {opt('cash', t('pay_cash', lang), t('pay_cashSub', lang), PROVIDERS.cash)}
       </div>
-      {method === 'push' && <div style={{ marginTop: 12 }}><Field label="Numéro Orange Money ou MTN MoMo du transporteur"><Input value={number} onChange={setNumber}/></Field></div>}
-      {method === 'cash' && <div style={{ marginTop: 12 }}><Field label="Montant reçu (GNF)"><Input type="number" value={received} onChange={setReceived}/></Field>{+received > b.amount && <div style={{ fontSize: 12, color: '#6B6557' }}>Monnaie à rendre : {fmtGNF(+received - b.amount)}</div>}</div>}
-      {ussd && <div style={{ marginTop: 12, padding: 12, background: '#FFF8E1', border: '1px solid #E8D896', fontSize: 12.5 }}>Demande envoyée au {number}. En attente de la validation du transporteur…</div>}
-      <button onClick={run} disabled={busy || (method === 'cash' && +received < b.amount)} style={{ ...primaryBtn(), width: '100%', justifyContent: 'center', padding: '12px', marginTop: 14, opacity: busy ? .6 : 1 }}>
-        <Icon name="coin" size={15}/> {busy ? 'Traitement…' : method === 'cash' ? 'Enregistrer l’encaissement' : method === 'mandate' ? 'Débiter le compte du transporteur' : 'Envoyer la demande de paiement'}
+      {debitProv && !registered && (
+        <div style={{ marginTop: 12, padding: 12, background: '#FBF8F2', border: '1px solid #E5DDC9' }}>
+          <Field label={`${t('pay_numberOf', lang)} ${PROVIDERS[debitProv].label}`}><Input value={number} onChange={setNumber}/></Field>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, cursor: 'pointer', marginBottom: 8 }}>
+            <input type="checkbox" checked={signed} onChange={e => setSigned(e.target.checked)} style={{ marginTop: 3, accentColor: '#CE1126' }}/>
+            <span><b>{t('pay_signed', lang)}</b><span style={{ display: 'block', fontSize: 11.5, color: '#6B6557' }}>{t('pay_signedHint', lang)}</span></span>
+          </label>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}>
+            <input type="checkbox" checked={saveAcc} onChange={e => setSaveAcc(e.target.checked)} style={{ accentColor: '#CE1126' }}/>{t('pay_saveAccount', lang)}
+          </label>
+        </div>
+      )}
+      {method === 'push' && (
+        <div style={{ marginTop: 12 }}>
+          <FieldRow>
+            <Field label={t('ed_payProvider', lang)}><Select value={pushProv} onChange={setPushProv} options={[{ value: 'orange', label: 'Orange Money' }, { value: 'mtn', label: 'MTN MoMo' }]}/></Field>
+            <Field label={t('pay_number', lang)}><Input value={number} onChange={setNumber}/></Field>
+          </FieldRow>
+        </div>
+      )}
+      {method === 'cash' && <div style={{ marginTop: 12 }}><Field label={t('pay_received', lang)}><Input type="number" value={received} onChange={setReceived}/></Field>{+received > b.amount && <div style={{ fontSize: 12, color: '#6B6557' }}>{t('pay_change', lang)} {fmtGNF(+received - b.amount)}</div>}</div>}
+      {ussd && <div style={{ marginTop: 12, padding: 12, background: '#FFF8E1', border: '1px solid #E8D896', fontSize: 12.5 }}>{t('pay_pushSent', lang)} {number}. {t('pay_pushWait', lang)}</div>}
+      <button onClick={run} disabled={!can} style={{ ...primaryBtn(), width: '100%', justifyContent: 'center', padding: '12px', marginTop: 14, opacity: can ? 1 : .5 }}>
+        <Icon name="coin" size={15}/> {busy ? t('pay_busy', lang) : method === 'cash' ? t('pay_doCash', lang) : method === 'push' ? t('pay_doPush', lang) : `${t('pay_doDebit', lang)} ${PROVIDERS[debitProv].label}`}
       </button>
     </section>
   );
@@ -458,9 +509,12 @@ const PayAccountCard = ({ transporterId }) => {
 // ─── Add a vehicle (transporter fleet or officer registry) ─────────
 const AddVehicleModal = ({ transporterId, onClose, transporters }) => {
   const toast = useToast();
-  const [f, setF] = React.useState({ plate: '', transporterId: transporterId || (transporters && transporters[0].id), type: 'Semi-remorque', brand: '', year: 2022, capacity: 30, driver: '', driverPhone: '+224 6' });
+  const s = useDut();
+  const [f, setF] = React.useState({ plate: '', transporterId: transporterId || (transporters && transporters[0].id), type: 'Semi-remorque', brand: '', year: new Date(demoNow()).getFullYear() - 3, capacity: 30, driver: '', driverPhone: '+224 6' });
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
-  const ok = f.plate.trim().length >= 6 && f.brand && f.driver;
+  const known = sel.driversOf(s, f.transporterId);
+  const taken = !!sel.vehicle(s, f.plate.toUpperCase().trim());
+  const ok = f.plate.trim().length >= 6 && !taken && f.brand && f.driver;
   return (
     <DutModal title="Ajouter un véhicule" onClose={onClose} footer={<>
       <button style={ghostBtn()} onClick={onClose}>Annuler</button>
@@ -469,7 +523,8 @@ const AddVehicleModal = ({ transporterId, onClose, transporters }) => {
       {transporters && <Field label="Transporteur"><Select value={f.transporterId} onChange={v => set('transporterId', v)} options={transporters.map(t => ({ value: t.id, label: `${t.short} (${t.id})` }))}/></Field>}
       <FieldRow><Field label="Immatriculation"><Input value={f.plate} onChange={v => set('plate', v)} placeholder="RC-0000-AA"/></Field><Field label="Type"><Select value={f.type} onChange={v => set('type', v)} options={['Semi-remorque', 'Benne', 'Plateau', 'Camion-citerne', 'Citerne carburant', 'Frigorifique', 'Pick-up', 'Camionnette']}/></Field></FieldRow>
       <FieldRow><Field label="Marque et modèle"><Input value={f.brand} onChange={v => set('brand', v)} placeholder="ex. Renault K460"/></Field><Field label="Année"><Input type="number" value={f.year} onChange={v => set('year', v)}/></Field><Field label="Capacité (t)"><Input type="number" value={f.capacity} onChange={v => set('capacity', v)}/></Field></FieldRow>
-      <FieldRow><Field label="Conducteur principal"><Input value={f.driver} onChange={v => set('driver', v)}/></Field><Field label="Téléphone du conducteur"><Input value={f.driverPhone} onChange={v => set('driverPhone', v)}/></Field></FieldRow>
+      {taken && <div style={{ fontSize: 12, color: '#8A1B1B', marginTop: -8, marginBottom: 10 }}>Cette immatriculation est déjà enregistrée.</div>}
+      <FieldRow><Field label="Conducteur principal"><Input value={f.driver} list={`known-drv-${f.transporterId}`} onChange={v => { const d = known.find(x => x.name === v); setF(x => ({ ...x, driver: v, driverPhone: d ? d.phone : x.driverPhone })); }}/><datalist id={`known-drv-${f.transporterId}`}>{known.map(d => <option key={d.id} value={d.name}/>)}</datalist></Field><Field label="Téléphone du conducteur"><Input value={f.driverPhone} onChange={v => set('driverPhone', v)}/></Field></FieldRow>
     </DutModal>
   );
 };
@@ -490,7 +545,7 @@ const BillsTable = ({ bills, onOpen, showTransporter, lang, empty = 'Aucun DUT.'
             return (
               <tr key={b.id} onClick={() => onOpen(b)} tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') onOpen(b); }} style={{ cursor: 'pointer', background: i % 2 ? '#FBF8F2' : 'transparent' }}>
                 <td data-label="N° DUT" style={{ ...td(), ...monoStyle, fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap' }}>{b.id}</td>
-                <td data-label="Émis le" style={td()}>{fmtD(b.issuedAt)}</td>
+                <td data-label="Émis le" style={td()}>{fmtD(b.issuedAt)}<span style={{ display: 'block', fontSize: 10.5, color: '#6B6557', whiteSpace: 'nowrap' }}>départ {fmtD(b.departure)}</span></td>
                 {showTransporter && <td data-label="Transporteur" style={td()}>{tr.short}{tr.kind === 'individual' && <span style={{ marginLeft: 6, fontSize: 9, letterSpacing: '.14em', padding: '1px 5px', background: '#FFF6E0', color: '#7A5A00', border: '1px solid #E8D38A', fontWeight: 600 }}>P.P.</span>}</td>}
                 <td data-label="Itinéraire" style={td()}>{b.from} → {b.to}</td>
                 <td data-label="Véhicule" style={{ ...td(), ...monoStyle, fontSize: 11.5 }}>{b.vehicle}</td>

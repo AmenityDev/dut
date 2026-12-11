@@ -141,6 +141,13 @@ function DesignCanvas({ children, minScale, maxScale, style }) {
     setFocus: (slotId) => setState((s) => ({ ...s, focus: slotId })),
   }), [state]);
 
+  // Prototype: the apps can ask to open an artboard (window event 'dc-focus').
+  React.useEffect(() => {
+    const onFocusReq = (e) => { if (e.detail) api.setFocus(e.detail); };
+    window.addEventListener('dc-focus', onFocusReq);
+    return () => window.removeEventListener('dc-focus', onFocusReq);
+  }, [api]);
+
   // Esc exits focus; any outside pointerdown commits an in-progress rename.
   React.useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') api.setFocus(null); };

@@ -97,7 +97,7 @@ const OfficerSidebar = ({ lang, screen, go, pending }) => {
       <div className="sober-navfooter" style={{ margin: '10px 14px', padding: 12, background: '#161413', color: '#F7F3EB' }}>
         <div style={{ fontSize: 10, letterSpacing: '.18em', color: '#FCD116' }}>CAISSE DU JOUR</div>
         <div style={{ fontFamily: '"Crimson Pro", serif', fontSize: 18, marginTop: 2 }}>{fmtGNF(s.bills.filter(b => b.payment && fmtD(b.payment.at) === fmtD(demoNow())).reduce((x, b) => x + b.amount, 0))}</div>
-        <div style={{ fontSize: 11, color: '#C8BFAA', marginTop: 2 }}>Clôture à 18:00 GMT, versement au Trésor</div>
+        <div style={{ fontSize: 11, color: '#C8BFAA', marginTop: 2 }}>Encaissements reversés au Trésor</div>
       </div>
       <div className="sober-navfooter" style={{ padding: '10px 14px', fontSize: 10, color: '#9A9281', borderTop: '1px solid #E5DDC9' }}>{DNTT_HQ.address}</div>
     </aside>
@@ -121,7 +121,7 @@ const OfficerDashboard = ({ lang, go }) => {
         <div>
           <div style={eyebrow}>{s.officer.office}, poste {s.officer.badge}</div>
           <h1 className="sober-pagehead" style={{ fontFamily: '"Crimson Pro", Georgia, serif', fontSize: 32, fontWeight: 500, margin: '6px 0 0' }}>Bonjour, <i>{s.officer.name.split(' ')[0]}</i>.</h1>
-          <div style={{ fontSize: 13, color: '#6B6557', marginTop: 4 }}>Vue d’ensemble du <b>{today}</b>, {fmtT(demoNow())} GMT</div>
+          <div style={{ fontSize: 13, color: '#6B6557', marginTop: 4 }}>Vue d’ensemble du <b>{today}</b>, {fmtT(demoNow())} {tzLabel()}</div>
         </div>
         <button onClick={() => go('issue')} style={primaryBtn()}><Icon name="plus" size={15}/> Émettre un DUT</button>
       </div>
@@ -181,8 +181,7 @@ const OfficerIssue = ({ lang, go, prefill }) => {
   const [newTr, setNewTr] = React.useState(false);
   const firstTr = (prefill && prefill.transporterId) || 'TRP-04812';
   const firstVeh = sel.vehiclesOf(s, firstTr)[0];
-  const [f, setF] = React.useState({ kind: (sel.transporter(s, firstTr) || {}).kind || 'company', transporterId: firstTr, from: 'Kamsar', to: 'Conakry', goodsCode: 'BAUX', qty: 30, unit: 'tonnes', value: 18000000, vehicle: firstVeh ? firstVeh.plate : '', driver: firstVeh ? firstVeh.driver : '', departure: new Date(demoNow()).toISOString().slice(0, 10), note: '' });
-  const [nt, setNt] = React.useState({ kind: 'company', short: '', contact: '', doc: '', phone: '+224 6', city: 'Conakry', address: '' });
+  const [f, setF] = React.useState({ kind: (sel.transporter(s, firstTr) || {}).kind || 'company', transporterId: firstTr, from: 'Kamsar', to: 'Conakry', goodsCode: 'BAUX', qty: 30, unit: 'tonnes', value: 18000000, vehicle: firstVeh ? firstVeh.plate : '', driver: firstVeh ? firstVeh.driver : '', departure: toDateInput(demoNow()), note: '' });
   const [nv, setNv] = React.useState({ plate: '', brand: '', type: 'Semi-remorque', driver: '', driverPhone: '+224 6' });
   const [addVeh, setAddVeh] = React.useState(false);
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
@@ -196,19 +195,23 @@ const OfficerIssue = ({ lang, go, prefill }) => {
     const v = sel.vehiclesOf(s, id)[0];
     setF(x => ({ ...x, transporterId: id, vehicle: v ? v.plate : '', driver: v ? v.driver : '' }));
   };
-  const createTransporter = () => {
-    const id = (nt.kind === 'company' ? 'TRP-' : 'IND-') + String(Math.floor(10000 + Math.random() * 89999));
-    dutActions.addTransporter({ id, kind: nt.kind, name: nt.kind === 'company' ? nt.short.toUpperCase() : nt.short, short: nt.short, contact: nt.contact || nt.short, doc: nt.doc, nif: '', city: nt.city, address: nt.address || nt.city, phone: nt.phone, email: '', since: 2026, payAccount: null });
-    setNewTr(false); pickTransporter(id); toast(`Transporteur ${nt.short} enregistré (${id})`);
+  // Transporter registered from the wizard: same form as the registry (account included).
+  const createdTransporter = (id) => {
+    const t2 = sel.transporter(dutStore.get(), id);
+    setNewTr(false);
+    if (t2) { setF(x => ({ ...x, kind: t2.kind })); pickTransporter(id); }
   };
+  const depMs = fromDateInput(f.departure);
+  const minDate = toDateInput(demoNow());
   const createVehicle = () => {
     const plate = nv.plate.toUpperCase().trim();
     dutActions.addVehicle({ ...nv, plate, transporterId: f.transporterId, year: 2020, capacity: 20, status: 'active' });
     setF(x => ({ ...x, vehicle: plate, driver: nv.driver })); setAddVeh(false); toast(`Véhicule ${plate} ajouté au registre`);
   };
-  const canNext = [!!tr && !newTr, f.from !== f.to && f.qty > 0, !!f.vehicle && !!f.driver, true][step];
+  const canNext = [!!tr && !newTr, f.from !== f.to && f.qty > 0 && !!depMs && f.departure >= minDate, !!f.vehicle && !!f.driver, true][step];
   const submit = (collectNow) => {
-    const b = dutActions.issueBill({ ...f, departure: new Date(f.departure).getTime() || demoNow() });
+    // The date chosen in the form is kept as is (local calendar day).
+    const b = dutActions.issueBill({ ...f, departure: depMs || demoNow() });
     const auto = tr.payAccount && tr.payAccount.mandate && tr.payAccount.autoPay;
     toast(auto ? `${b.id} émis. Paiement automatique en cours sur le compte du transporteur…` : `${b.id} émis, notification envoyée au transporteur`);
     go('bill', b.id);
@@ -234,12 +237,12 @@ const OfficerIssue = ({ lang, go, prefill }) => {
             <>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16 }}>
                 {[['company', 'Personne morale', 'Société, RCCM', 'truck'], ['individual', 'Personne physique', 'Particulier, CNI', 'user']].map(([k, ti, su, ic]) => (
-                  <button key={k} onClick={() => { set('kind', k); const first = s.transporters.find(x => x.kind === k); if (first) pickTransporter(first.id); setNt(x => ({ ...x, kind: k })); }} style={card(f.kind === k)}>
+                  <button key={k} onClick={() => { set('kind', k); const first = s.transporters.find(x => x.kind === k); if (first) pickTransporter(first.id); }} style={card(f.kind === k)}>
                     <Icon name={ic} size={16}/><span><span style={{ display: 'block', fontWeight: 600 }}>{ti}</span><span style={{ display: 'block', fontSize: 11.5, opacity: .8 }}>{su}</span></span>
                   </button>
                 ))}
               </div>
-              {!newTr && (
+              {(
                 <>
                   <Field label="Transporteur enregistré"><Select value={f.transporterId} onChange={pickTransporter} options={s.transporters.filter(x => x.kind === f.kind).map(x => ({ value: x.id, label: `${x.short} (${x.id}, ${x.city})` }))}/></Field>
                   {tr && (
@@ -249,23 +252,18 @@ const OfficerIssue = ({ lang, go, prefill }) => {
                       <div><div style={{ ...eyebrow, fontSize: 9.5 }}>Paiement</div><div>{tr.payAccount ? `${PROVIDERS[tr.payAccount.provider].label}${tr.payAccount.mandate ? ', prélèvement autorisé' : ''}${tr.payAccount.autoPay ? ', paiement automatique' : ''}` : 'Aucun compte enregistré'}</div></div>
                     </div>
                   )}
-                  <button onClick={() => setNewTr(true)} style={{ ...ghostBtn(), marginTop: 12 }}><Icon name="plus" size={13}/> Transporteur hors registre</button>
+                  <button onClick={() => setNewTr(true)} style={{ ...ghostBtn(), marginTop: 12 }}><Icon name="plus" size={13}/> {t('ed_newTransporter', lang)}</button>
                 </>
               )}
-              {newTr && (
-                <div style={{ padding: 14, border: '1px dashed #DCD3BD', background: '#FBF8F2' }}>
-                  <FieldRow><Field label={nt.kind === 'company' ? 'Raison sociale' : 'Nom et prénoms'}><Input value={nt.short} onChange={v => setNt(x => ({ ...x, short: v }))}/></Field><Field label={nt.kind === 'company' ? 'RCCM' : 'N° CNI'}><Input value={nt.doc} onChange={v => setNt(x => ({ ...x, doc: v }))}/></Field></FieldRow>
-                  <FieldRow><Field label="Téléphone"><Input value={nt.phone} onChange={v => setNt(x => ({ ...x, phone: v }))}/></Field><Field label="Ville"><Select value={nt.city} onChange={v => setNt(x => ({ ...x, city: v }))} options={DUT_CITIES}/></Field></FieldRow>
-                  <div style={{ display: 'flex', gap: 8 }}><button style={primaryBtn()} disabled={!nt.short || !nt.doc} onClick={createTransporter}>Enregistrer le transporteur</button><button style={ghostBtn()} onClick={() => setNewTr(false)}>Annuler</button></div>
-                </div>
-              )}
+              {newTr && <RegisterTransporterModal lang={lang} kind={f.kind} context="wizard" onClose={() => setNewTr(false)} onDone={createdTransporter}/>}
             </>
           )}
           {step === 1 && (
             <>
               <FieldRow><Field label="Ville de départ"><Select value={f.from} onChange={v => set('from', v)} options={DUT_CITIES}/></Field><Field label="Ville d’arrivée"><Select value={f.to} onChange={v => set('to', v)} options={DUT_CITIES}/></Field></FieldRow>
               {f.from === f.to && <div style={{ color: '#8A1B1B', fontSize: 12, marginTop: -6, marginBottom: 10 }}>Le départ et l’arrivée doivent être différents.</div>}
-              <Field label="Date de départ"><Input type="date" value={f.departure} onChange={v => set('departure', v)}/></Field>
+              <Field label="Date de départ"><Input type="date" value={f.departure} min={minDate} onChange={v => set('departure', v)}/></Field>
+              {(!depMs || f.departure < minDate) && <div style={{ color: '#8A1B1B', fontSize: 12, marginTop: -6, marginBottom: 10 }}>{t('bill_errPast', lang)}</div>}
               <div style={{ fontSize: 12, color: '#6B6557', marginBottom: 14 }}>Itinéraire : {routeWaypoints(f.from, f.to).map(w => w.city).join(', ')} (environ {km} km). Le prix du DUT ne dépend pas du trajet.</div>
               <Field label="Nature de la marchandise">
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 8 }}>
@@ -308,7 +306,7 @@ const OfficerIssue = ({ lang, go, prefill }) => {
           {step === 3 && (
             <>
               <ReviewBlock title="Transporteur"><ReviewLine k="Nom" v={tr.short}/><ReviewLine k={tr.kind === 'company' ? 'RCCM' : 'CNI'} v={tr.doc} mono/></ReviewBlock>
-              <ReviewBlock title="Trajet"><ReviewLine k="Départ" v={f.from}/><ReviewLine k="Arrivée" v={f.to}/><ReviewLine k="Distance" v={`${km} km`}/><ReviewLine k="Date" v={f.departure.split('-').reverse().join('/')}/></ReviewBlock>
+              <ReviewBlock title="Trajet"><ReviewLine k="Départ" v={f.from}/><ReviewLine k="Arrivée" v={f.to}/><ReviewLine k="Distance" v={`${km} km`}/><ReviewLine k="Date de départ" v={depMs ? fmtD(depMs) : '-'}/></ReviewBlock>
               <ReviewBlock title="Marchandise et véhicule"><ReviewLine k="Nature" v={goods.label}/><ReviewLine k="Quantité" v={`${f.qty} ${goods.unit}`}/><ReviewLine k="Véhicule" v={f.vehicle} mono/><ReviewLine k="Conducteur" v={f.driver}/></ReviewBlock>
               {tr.payAccount && tr.payAccount.mandate && tr.payAccount.autoPay && <div style={{ padding: 12, background: '#E8F2EA', border: '1px solid #B9D6BF', fontSize: 12.5, marginBottom: 12 }}><b>Paiement automatique activé</b> par le transporteur : le DUT sera réglé dès l’émission sur son compte {PROVIDERS[tr.payAccount.provider].label}.</div>}
             </>
@@ -327,6 +325,7 @@ const OfficerIssue = ({ lang, go, prefill }) => {
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px dashed #DCD3BD' }}>
             <SummaryRow label="Transporteur" value={tr ? tr.short : '-'}/>
             <SummaryRow label="Trajet" value={`${f.from} → ${f.to}`}/>
+            <SummaryRow label="Départ" value={depMs ? fmtD(depMs) : '-'}/>
             <SummaryRow label="Véhicule" value={f.vehicle || '-'} mono/>
           </div>
           <div style={{ marginTop: 12, fontSize: 11.5, color: '#6B6557' }}>Après l’émission, vous pouvez encaisser directement pour le transporteur (espèces, mobile money ou prélèvement sur son compte enregistré).</div>
@@ -362,6 +361,8 @@ const OfficerBillDetail = ({ lang, billId, go }) => {
   const toast = useToast();
   const [print, setPrint] = React.useState(false);
   const [cancel, setCancel] = React.useState(false);
+  const [edit, setEdit] = React.useState(false);
+  const [veh, setVeh] = React.useState(false);
   const [reason, setReason] = React.useState('Erreur de saisie');
   const b = sel.bill(s, billId);
   if (!b) return <div>DUT introuvable. <button style={ghostBtn()} onClick={() => go('queue')}>Retour</button></div>;
@@ -371,6 +372,7 @@ const OfficerBillDetail = ({ lang, billId, go }) => {
       <PageHead kicker={`Émis le ${fmtDT(b.issuedAt)} par ${b.officer}`} title={b.id}>
         <button style={ghostBtn()} onClick={() => go('queue')}>← File</button>
         <button style={ghostBtn()} onClick={() => setPrint(true)}><Icon name="doc" size={13}/> Voir et imprimer</button>
+        {b.status === 'pending' && <button style={ghostBtn()} onClick={() => setEdit(true)}><Icon name="edit" size={13}/> {t('bill_edit', lang)}</button>}
         {b.status === 'pending' && <button style={{ ...ghostBtn(), color: '#8A1B1B', borderColor: '#E8B6B6' }} onClick={() => setCancel(true)}>Annuler ce DUT</button>}
       </PageHead>
       <div className="sober-grid-2" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 22, alignItems: 'start' }}>
@@ -380,8 +382,10 @@ const OfficerBillDetail = ({ lang, billId, go }) => {
             <SummaryRow label="Transporteur" value={<button onClick={() => go('transporter', tr.id)} style={{ background: 'none', border: 'none', padding: 0, color: '#161413', textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' }}>{tr.short}</button>}/>
             <SummaryRow label={tr.kind === 'company' ? 'RCCM' : 'CNI'} value={tr.doc} mono/>
             <SummaryRow label="Itinéraire" value={`${b.from} → ${b.to} (${b.km} km)`}/>
+            <SummaryRow label="Date de départ" value={fmtD(b.departure)}/>
             <SummaryRow label="Marchandise" value={`${b.goods}, ${String(b.qty).replace('.', ',')} ${b.unit}`}/>
-            <SummaryRow label="Véhicule" value={`${b.vehicle}, ${b.driver}`}/>
+            <SummaryRow label="Véhicule" value={<button onClick={() => setVeh(true)} style={{ background: 'none', border: 'none', padding: 0, color: '#161413', textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' }}>{b.vehicle}, {b.driver}</button>}/>
+            {b.note && <SummaryRow label="Observation" value={b.note}/>}
             <SummaryRow label="Échéance" value={fmtDT(b.due)}/>
             {b.payment && <SummaryRow label="Paiement" value={`${(PROVIDERS[b.payment.provider || b.payment.method] || PROVIDERS.orange).label}${b.payment.by === 'officer' ? ', encaissé par l’agent' : b.payment.by === 'auto' ? ', prélèvement automatique' : ', par le transporteur'}, ${fmtDT(b.payment.at)}`}/>}
             {b.payment && <SummaryRow label="Référence" value={b.payment.ref} mono/>}
@@ -393,11 +397,13 @@ const OfficerBillDetail = ({ lang, billId, go }) => {
           <section style={paperCard(true)}><header style={cardHeader()}><h2 style={cardTitle()}>Historique</h2></header><AuditTrail billId={b.id}/></section>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-          {b.status === 'pending' && <OfficerCollectPanel billId={b.id}/>}
+          {b.status === 'pending' && <OfficerCollectPanel billId={b.id} lang={lang}/>}
           {(b.status === 'paid' || b.status === 'pending') && <PairingCard billId={b.id} actor="officer" lang={lang}/>}
         </div>
       </div>
       {print && <PrintDutModal bill={b} onClose={() => setPrint(false)} lang={lang}/>}
+      {edit && <EditBillModal billId={b.id} onClose={() => setEdit(false)} lang={lang}/>}
+      {veh && <VehicleModal plate={b.vehicle} onClose={() => setVeh(false)} lang={lang} role="officer" go={go}/>}
       {cancel && (
         <DutModal title={`Annuler ${b.id}`} onClose={() => setCancel(false)} footer={<><button style={ghostBtn()} onClick={() => setCancel(false)}>Retour</button><button style={{ ...primaryBtn(), background: '#CE1126', borderColor: '#CE1126', color: '#fff' }} onClick={() => { dutActions.cancelBill(b.id, reason); setCancel(false); toast(`${b.id} annulé`, 'info'); }}>Confirmer l’annulation</button></>}>
           <p style={{ fontSize: 13, marginTop: 0 }}>L’annulation est possible tant que le DUT n’est pas payé. Le transporteur est prévenu et l’opération reste dans l’historique.</p>
